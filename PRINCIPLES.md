@@ -731,7 +731,7 @@ sloppy: semantic HTML, declared attrs, correct change tracking.
 ```heex
 <div id="messages" phx-update="stream" class="flex flex-col gap-2">
   <div :for={{dom_id, message} <- @streams.messages} id={dom_id}>
-    <span class="font-medium">{message.user.name}</span>
+    <span class="font-medium">{message.author.name}</span>
     <span class="text-xs text-gray-400">
       {Calendar.strftime(message.inserted_at, "%H:%M")}
     </span>
