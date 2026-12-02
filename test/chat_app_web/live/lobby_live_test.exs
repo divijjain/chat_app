@@ -2,9 +2,8 @@ defmodule ChatAppWeb.LobbyLiveTest do
   use ChatAppWeb.ConnCase, async: false
 
   import ChatApp.AccountsFixtures
+  import ChatAppWeb.LiveTestHelpers
   import Phoenix.LiveViewTest
-
-  alias ChatApp.Presence
 
   describe "joining" do
     test "offers the join form to a visitor", %{conn: conn} do
@@ -103,46 +102,6 @@ defmodule ChatAppWeb.LobbyLiveTest do
       open_tab(user_fixture(name: "carol"))
 
       await_element(view, "#lobby-roster", "carol")
-    end
-  end
-
-  defp join_as(conn, user), do: init_test_session(conn, %{"user_id" => user.id})
-
-  defp open_tab(user) do
-    test = self()
-
-    pid =
-      spawn(fn ->
-        {:ok, _ref} = Presence.track_user(user)
-        send(test, {:tracked, self()})
-
-        receive do
-          :close -> :ok
-        end
-      end)
-
-    assert_receive {:tracked, ^pid}
-    pid
-  end
-
-  defp close_tab(pid) do
-    ref = Process.monitor(pid)
-    send(pid, :close)
-    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
-  end
-
-  defp await_element(view, selector, text \\ nil, tries \\ 50)
-
-  defp await_element(view, selector, text, 0) do
-    assert has_element?(view, selector, text)
-  end
-
-  defp await_element(view, selector, text, tries) do
-    if has_element?(view, selector, text) do
-      assert has_element?(view, selector, text)
-    else
-      Process.sleep(5)
-      await_element(view, selector, text, tries - 1)
     end
   end
 end

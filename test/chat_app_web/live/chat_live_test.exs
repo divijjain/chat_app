@@ -3,10 +3,10 @@ defmodule ChatAppWeb.ChatLiveTest do
 
   import ChatApp.AccountsFixtures
   import ChatApp.ChatFixtures
+  import ChatAppWeb.LiveTestHelpers
   import Phoenix.LiveViewTest
 
   alias ChatApp.Chat
-  alias ChatApp.Presence
 
   setup do
     {:ok, user: user_fixture(name: "alice")}
@@ -143,46 +143,6 @@ defmodule ChatAppWeb.ChatLiveTest do
       close_tab(tab)
 
       await_element(view, "#chat-roster-#{other.id} [aria-label='offline']")
-    end
-  end
-
-  defp join_as(conn, user), do: init_test_session(conn, %{"user_id" => user.id})
-
-  defp open_tab(user) do
-    test = self()
-
-    pid =
-      spawn(fn ->
-        {:ok, _ref} = Presence.track_user(user)
-        send(test, {:tracked, self()})
-
-        receive do
-          :close -> :ok
-        end
-      end)
-
-    assert_receive {:tracked, ^pid}
-    pid
-  end
-
-  defp close_tab(pid) do
-    ref = Process.monitor(pid)
-    send(pid, :close)
-    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
-  end
-
-  defp await_element(view, selector, text \\ nil, tries \\ 50)
-
-  defp await_element(view, selector, text, 0) do
-    assert has_element?(view, selector, text)
-  end
-
-  defp await_element(view, selector, text, tries) do
-    if has_element?(view, selector, text) do
-      assert has_element?(view, selector, text)
-    else
-      Process.sleep(5)
-      await_element(view, selector, text, tries - 1)
     end
   end
 end
