@@ -1,0 +1,27 @@
+# Postgres for local development and tests.
+#
+#   docker compose up -d
+#   mix setup
+#
+# Credentials match config/dev.exs and config/test.exs, so a cold clone needs
+# no edits. Data lives in a named volume; `docker compose down -v` resets it.
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: chat_app_db
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: chat_app_dev
+    ports:
+      - "5432:5432"
+    volumes:
+      - chat_app_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  chat_app_pgdata:
