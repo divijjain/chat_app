@@ -115,6 +115,81 @@ defmodule ChatApp.ChatTest do
     end
   end
 
+  describe "post_message/2" do
+    test "persists the message" do
+      user = user_fixture()
+
+      assert {:ok, message} = Chat.post_message(user.id, "hello")
+      assert message.body == "hello"
+      assert Enum.map(Chat.list_recent_messages(), & &1.id) == [message.id]
+    end
+
+    test "broadcasts to the poster as well as everyone else" do
+      user = user_fixture(name: "Divij")
+      :ok = Chat.subscribe()
+
+      {:ok, message} = Chat.post_message(user.id, "broadcast to self")
+
+      assert_receive {:message_created, broadcast}
+      assert broadcast.id == message.id
+      assert broadcast.body == "broadcast to self"
+    end
+
+    test "broadcasts with the author already loaded" do
+      user = user_fixture(name: "Divij")
+      :ok = Chat.subscribe()
+
+      {:ok, _message} = Chat.post_message(user.id, "author preloaded")
+
+      assert_receive {:message_created, broadcast}
+      refute match?(%Ecto.Association.NotLoaded{}, broadcast.author)
+      assert broadcast.author.name == "Divij"
+    end
+
+    test "fans out to a second subscribed process" do
+      user = user_fixture()
+      test_pid = self()
+
+      task =
+        Task.async(fn ->
+          :ok = Chat.subscribe()
+          send(test_pid, :subscribed)
+
+          receive do
+            {:message_created, message} -> message.body
+          after
+            2_000 -> :timed_out
+          end
+        end)
+
+      assert_receive :subscribed
+
+      {:ok, _message} = Chat.post_message(user.id, "fan out")
+
+      assert Task.await(task) == "fan out"
+    end
+
+    test "does not broadcast or persist when the body is invalid" do
+      user = user_fixture()
+      :ok = Chat.subscribe()
+
+      assert {:error, changeset} = Chat.post_message(user.id, "   ")
+      assert "can't be blank" in errors_on(changeset).body
+
+      refute_receive {:message_created, _}, 100
+      assert Chat.list_recent_messages() == []
+    end
+
+    test "does not broadcast when the author does not exist" do
+      :ok = Chat.subscribe()
+
+      assert {:error, changeset} = Chat.post_message(-1, "hello")
+      assert "does not exist" in errors_on(changeset).user_id
+
+      refute_receive {:message_created, _}, 100
+    end
+  end
+
   describe "with_author/1" do
     test "loads the author onto a message" do
       user = user_fixture(name: "Divij")

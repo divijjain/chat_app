@@ -6,7 +6,11 @@ defmodule ChatApp.Chat do
   `Schema.Author` are private to this directory.
   """
 
+  alias ChatApp.Chat.Actions.PostMessage
+  alias ChatApp.Chat.Events
   alias ChatApp.Chat.Repository
 
   defdelegate list_recent_messages(opts \\ []), to: Repository
+  defdelegate post_message(user_id, body), to: PostMessage, as: :run
+  defdelegate subscribe(), to: Events
 end
