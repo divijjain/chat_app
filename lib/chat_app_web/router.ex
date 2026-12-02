@@ -1,6 +1,8 @@
 defmodule ChatAppWeb.Router do
   use ChatAppWeb, :router
 
+  import ChatAppWeb.UserSession
+
   pipeline :browser do
     plug :accepts, ["html"]
     plug :fetch_session
@@ -8,6 +10,7 @@ defmodule ChatAppWeb.Router do
     plug :put_root_layout, html: {ChatAppWeb.Layouts, :root}
     plug :protect_from_forgery
     plug :put_secure_browser_headers
+    plug :fetch_current_user
   end
 
   pipeline :api do
@@ -18,6 +21,9 @@ defmodule ChatAppWeb.Router do
     pipe_through :browser
 
     get "/", PageController, :home
+
+    post "/join", SessionController, :create
+    delete "/leave", SessionController, :delete
   end
 
   # Other scopes may use custom stacks.
