@@ -80,7 +80,7 @@ lib/chat_app/
   accounts/
     schema/user.ex             # private to context
     repository.ex              # all Repo.* calls
-    actions/join.ex            # find-or-create + race handling
+    actions/find_or_create_user.ex   # find-or-create + race handling
 
   chat.ex                      # context — public API
   chat/
@@ -96,7 +96,7 @@ lib/chat_app/
 ### good
 ```elixir
 # caller knows nothing about the schema
-{:ok, user} = ChatApp.Accounts.join("Divij")
+{:ok, user} = ChatApp.Accounts.find_or_create_user("Divij")
 {:ok, msg}  = ChatApp.Chat.post_message(user.id, "hello")
 ```
 
@@ -292,16 +292,24 @@ end
 list_users()                          # list, never raises
 get_user(id)                          # {:ok, user} | {:error, :not_found}
 get_user!(id)                         # raises — LiveView assigns only
-join(name)                            # domain verb — delegates to an action
+find_or_create_user(name)             # delegates to an action
 list_recent_messages(opts \\ [])      # bounded, ordered, author preloaded
 post_message(user_id, body)           # domain verb — delegates to an action
 subscribe()                           # delegates to Events
 online_ids()                          # MapSet of user ids
 ```
 
-Domain verbs (`join`, `post_message`) over CRUD verbs (`create_user`,
-`create_message`) in the public API. The verb names what happened in the domain;
-the layer that handles it is nobody else's business.
+Domain verbs (`post_message`) over CRUD verbs (`create_message`) in the public
+API. The verb names what happened in the domain; the layer that handles it is
+nobody else's business.
+
+With one constraint: a domain verb must name **this** context's domain. The
+first draft of the find-or-create action was `Accounts.join/1`, which failed
+that test — `Accounts` owns who exists, not who is in the room, and `Presence`
+already emits `{:presence, {:join, id}}` for the actual room join. One word
+meaning two things in one app, next to `Ecto.Query.join/5`. Where no domain
+verb fits without borrowing another context's vocabulary, an explicit name
+beats a misleading one, so it is `find_or_create_user/1`.
 
 ---
 

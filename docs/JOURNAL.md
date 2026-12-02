@@ -44,3 +44,27 @@ Wrote the impersonation hole into the README now rather than at the end. It is a
 direct consequence of "no authentication required" in the brief, and a known
 limitation stated early reads as judgement, whereas the same text added in the
 final commit reads as something noticed late.
+
+## 2026-12-02 — the join action is not a join (commit 5)
+
+Wrote the find-or-create action as `Accounts.join/1`, following PLAN.md, and
+the name did not survive review. `Accounts` owns who exists; it does not own
+who is in the room. The real room join is `Presence.track_user/1` and the
+`{:presence, {:join, id}}` events the tracker proxies — so `join` meant two
+different things in one app, in a codebase that also has `Ecto.Query.join/5`.
+
+Renamed to `find_or_create_user/1`. That is a CRUD-style name, which §3 of
+PRINCIPLES.md argued against, so §3 gained the constraint that makes both
+defensible: prefer a domain verb, but it has to name *this* context's domain,
+and where none fits without borrowing another context's vocabulary an explicit
+name beats a misleading one.
+
+PLAN.md still says `actions/join.ex`. Left as written — it is the plan as it
+was made, and recording the divergence here is the point of this file.
+
+Also discovered while testing the race that the pre-check prevents none of it:
+instrumenting the recovery branch showed 19 of 20 concurrent callers reach it,
+because all 20 SELECTs complete before the first INSERT lands. The pre-check
+is a fast path for returning users, not a guard. Ecto's savepoints keep the
+conflicts from poisoning the sandbox transaction, which is why the test can
+stay `async: true`.
