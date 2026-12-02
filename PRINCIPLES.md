@@ -654,6 +654,46 @@ for control flow.
 - `?` for predicates: `online?/1`.
 - `!` for raise-on-failure variants — LiveView assigns only.
 
+### comments and docstrings
+
+Docstrings restate; commit messages and this file argue. Keeping the two
+separate is what stops the same reasoning being written three times and then
+drifting apart.
+
+- **`@doc` is one line.** What the function does, nothing else.
+- **No comments inside function bodies.** If a constraint is not obvious from
+  the code, fold the shortest possible version into the `@doc` line. If it will
+  not fit there, it is reasoning — it belongs in the commit message.
+- **`@moduledoc` is a few lines, not a page.** What the module owns, and its
+  boundary if that is not obvious from where it sits.
+- Full rationale — why a query is shaped a certain way, which alternative was
+  rejected — goes in the commit message and, when it is a rule rather than a
+  one-off, here.
+
+### good
+```elixir
+@doc "Fetches an already-trimmed name, case-folded to match the `lower(name)` index."
+def get_user_by_name(name) do
+```
+
+### bad
+```elixir
+@doc """
+Fetches a user by name, ignoring case.
+
+Case folding here is not a convenience — it is what makes the identity model
+consistent. The `lower(name)` unique index decides that "Divij" and "divij"
+are one person, so a lookup that respected case would report `:not_found`
+for a name the database would then refuse to insert.
+"""
+def get_user_by_name(name) do
+  # lower(?) matches the expression index, so this is an index scan
+  query = from(u in User, where: fragment("lower(?)", u.name) == ^String.downcase(name))
+```
+
+Three copies of one idea: the docstring, the comment, and the commit that
+introduced it. Two of them will be wrong within a month.
+
 ---
 
 ## 10. HEEx + UI
@@ -802,6 +842,7 @@ Before committing any new module:
 - [ ] No `<%= if %>` / `<%= for %>` — attribute syntax only
 - [ ] `attr` declarations on every function component
 - [ ] No `raw/1` on user-supplied content
+- [ ] `@doc` is one line, and no comments inside function bodies
 - [ ] A test for the happy path and one for a failure path
 - [ ] Multi-client behaviour covered by a two-session LiveView test
 - [ ] `mix format` and `mix credo` clean
