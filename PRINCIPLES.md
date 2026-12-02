@@ -922,6 +922,34 @@ the leave message arrives the shard's table is already updated, so reading
 Presence tests are `async: false` — the tracker is global — so assert membership
 for specific ids rather than on the whole set.
 
+**This holds only while the asserting process is the subscriber.** A LiveView
+test watching a roster change is observing a *third* process, and PubSub
+dispatches to subscribers one `send` at a time, so our copy of a broadcast
+arriving proves nothing about the LiveView having received or processed its own.
+There, wait on the view with a bounded retry:
+
+```elixir
+defp await_element(view, selector, text \\ nil, tries \\ 50)
+
+defp await_element(view, selector, text, 0) do
+  assert has_element?(view, selector, text)
+end
+
+defp await_element(view, selector, text, tries) do
+  if has_element?(view, selector, text) do
+    assert has_element?(view, selector, text)
+  else
+    Process.sleep(5)
+    await_element(view, selector, text, tries - 1)
+  end
+end
+```
+
+The adverse interleaving is rare — it needs the tracker descheduled between two
+sends in one dispatch loop — which is exactly why it belongs behind a helper
+rather than in a reviewer's judgement. Assert straight after `assert_receive`
+only when the process holding the state is the one that received the message.
+
 ---
 
 ## summary — the checklist
