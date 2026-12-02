@@ -20,10 +20,12 @@ defmodule ChatAppWeb.Router do
   scope "/", ChatAppWeb do
     pipe_through :browser
 
-    get "/", PageController, :home
-
     post "/join", SessionController, :create
     delete "/leave", SessionController, :delete
+
+    live_session :current_user, on_mount: {ChatAppWeb.UserSession, :mount_current_user} do
+      live "/", LobbyLive
+    end
   end
 
   # Other scopes may use custom stacks.

@@ -38,6 +38,9 @@ defmodule ChatApp.Accounts.Repository do
     end
   end
 
+  @doc "A user changeset for the join form, validated without touching the database."
+  def change_user(attrs \\ %{}), do: User.changeset(%User{}, attrs)
+
   @doc "Inserts a user. Internal — `Accounts.find_or_create_user/1` is the public path."
   def create_user(attrs) do
     %User{}

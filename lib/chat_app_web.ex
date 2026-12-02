@@ -86,6 +86,7 @@ defmodule ChatAppWeb do
       import Phoenix.HTML
       # Core UI components
       import ChatAppWeb.CoreComponents
+      import ChatAppWeb.ChatComponents
 
       # Common modules used in templates
       alias ChatAppWeb.Layouts

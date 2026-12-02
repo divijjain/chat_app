@@ -36,7 +36,11 @@ defmodule ChatAppWeb.UserSession do
     assign(conn, :current_user, session_user(get_session(conn, @session_key)))
   end
 
-  @doc "Hook assigning `:current_user`, halting to the lobby when nobody has joined."
+  @doc "`live_session` hooks: `:mount_current_user` allows a `nil` user, `:require_joined` does not."
+  def on_mount(:mount_current_user, _params, session, socket) do
+    {:cont, Phoenix.Component.assign(socket, :current_user, session_user(session[@session_key]))}
+  end
+
   def on_mount(:require_joined, _params, session, socket) do
     case session_user(session[@session_key]) do
       nil -> {:halt, to_lobby(socket)}

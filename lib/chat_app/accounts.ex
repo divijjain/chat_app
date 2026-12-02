@@ -11,6 +11,7 @@ defmodule ChatApp.Accounts do
   alias ChatApp.Accounts.Repository
 
   defdelegate list_users(opts \\ []), to: Repository
+  defdelegate change_user(attrs \\ %{}), to: Repository
   defdelegate get_user(id), to: Repository
   defdelegate find_or_create_user(name), to: FindOrCreateUser, as: :run
 end
