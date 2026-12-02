@@ -10,7 +10,7 @@ defmodule ChatAppWeb.LobbyLive do
 
   alias ChatApp.Accounts
   alias ChatApp.Presence
-  alias ChatApp.Presence.Roster
+  alias ChatAppWeb.RosterAssigns
 
   @impl true
   def mount(_params, _session, socket) do
@@ -19,8 +19,7 @@ defmodule ChatAppWeb.LobbyLive do
     {:ok,
      socket
      |> assign(form: to_form(Accounts.change_user()), trigger_submit: false)
-     |> assign(users: Accounts.list_users(), online_user_ids: Presence.online_ids())
-     |> assign_roster()}
+     |> RosterAssigns.assign_roster()}
   end
 
   @impl true
@@ -39,19 +38,8 @@ defmodule ChatAppWeb.LobbyLive do
   end
 
   @impl true
-  def handle_info({:presence, {:join, user_id}}, socket) do
-    {:noreply,
-     socket
-     |> merge_unknown_user(user_id)
-     |> update(:online_user_ids, &MapSet.put(&1, user_id))
-     |> assign_roster()}
-  end
-
-  def handle_info({:presence, {:leave, user_id}}, socket) do
-    {:noreply,
-     socket
-     |> update(:online_user_ids, &MapSet.delete(&1, user_id))
-     |> assign_roster()}
+  def handle_info({:presence, event}, socket) do
+    {:noreply, RosterAssigns.apply_presence(socket, event)}
   end
 
   @impl true
@@ -76,14 +64,23 @@ defmodule ChatAppWeb.LobbyLive do
           <p class="text-sm text-zinc-700 dark:text-zinc-300">
             Joined as <span class="font-medium">{@current_user.name}</span>
           </p>
-          <.link
-            href={~p"/leave"}
-            method="delete"
-            id="leave-link"
-            class="text-sm text-zinc-500 underline decoration-dotted hover:text-zinc-900 dark:hover:text-zinc-100"
-          >
-            Leave
-          </.link>
+          <div class="flex items-center gap-4">
+            <.link
+              navigate={~p"/chat"}
+              id="enter-room-link"
+              class="text-sm font-medium text-emerald-700 hover:underline dark:text-emerald-400"
+            >
+              Enter the room <span aria-hidden="true">&rarr;</span>
+            </.link>
+            <.link
+              href={~p"/leave"}
+              method="delete"
+              id="leave-link"
+              class="text-sm text-zinc-500 underline decoration-dotted hover:text-zinc-900 dark:hover:text-zinc-100"
+            >
+              Leave
+            </.link>
+          </div>
         </div>
 
         <.form
@@ -119,21 +116,4 @@ defmodule ChatAppWeb.LobbyLive do
     |> Map.put(:action, :validate)
     |> to_form()
   end
-
-  defp assign_roster(socket) do
-    assign(socket,
-      roster: Roster.build(socket.assigns.users, socket.assigns.online_user_ids)
-    )
-  end
-
-  defp merge_unknown_user(socket, user_id) do
-    if Enum.any?(socket.assigns.users, &(&1.id == user_id)) do
-      socket
-    else
-      add_user(socket, Accounts.get_user(user_id))
-    end
-  end
-
-  defp add_user(socket, {:ok, user}), do: update(socket, :users, &[user | &1])
-  defp add_user(socket, {:error, :not_found}), do: socket
 end

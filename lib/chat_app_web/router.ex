@@ -26,6 +26,10 @@ defmodule ChatAppWeb.Router do
     live_session :current_user, on_mount: {ChatAppWeb.UserSession, :mount_current_user} do
       live "/", LobbyLive
     end
+
+    live_session :joined, on_mount: {ChatAppWeb.UserSession, :require_joined} do
+      live "/chat", ChatLive
+    end
   end
 
   # Other scopes may use custom stacks.

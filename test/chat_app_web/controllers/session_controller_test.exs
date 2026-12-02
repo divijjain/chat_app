@@ -9,7 +9,7 @@ defmodule ChatAppWeb.SessionControllerTest do
     test "creates the user and writes the session", %{conn: conn} do
       conn = post(conn, ~p"/join", user: %{name: "alice"})
 
-      assert redirected_to(conn) == ~p"/"
+      assert redirected_to(conn) == ~p"/chat"
 
       user_id = get_session(conn, "user_id")
       assert {:ok, %{name: "alice"}} = Accounts.get_user(user_id)

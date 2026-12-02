@@ -18,7 +18,7 @@ defmodule ChatAppWeb.SessionController do
       {:ok, user} ->
         conn
         |> UserSession.put_current_user(user)
-        |> redirect(to: ~p"/")
+        |> redirect(to: ~p"/chat")
 
       {:error, changeset} ->
         conn

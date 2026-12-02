@@ -39,6 +39,36 @@ defmodule ChatAppWeb.ChatComponents do
     """
   end
 
+  attr :message, :map, required: true
+  attr :own, :boolean, default: false
+
+  @doc "Renders one message with its author and the time it was said."
+  def message_bubble(assigns) do
+    ~H"""
+    <article class="group flex flex-col gap-0.5">
+      <header class="flex items-baseline gap-2">
+        <span class={[
+          "text-sm font-medium",
+          @own && "text-emerald-700 dark:text-emerald-400",
+          !@own && "text-zinc-900 dark:text-zinc-100"
+        ]}>
+          {@message.author.name}<span :if={@own} class="font-normal text-zinc-400">&nbsp;(you)</span>
+        </span>
+        <time
+          datetime={DateTime.to_iso8601(@message.inserted_at)}
+          class="text-xs tabular-nums text-zinc-400 opacity-0 transition-opacity group-hover:opacity-100"
+        >
+          {Calendar.strftime(@message.inserted_at, "%H:%M")}
+        </time>
+      </header>
+
+      <p class="whitespace-pre-wrap break-words text-sm text-zinc-700 dark:text-zinc-300">
+        {@message.body}
+      </p>
+    </article>
+    """
+  end
+
   attr :status, :atom, required: true
 
   @doc "Renders a dot standing for one person's liveness."

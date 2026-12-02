@@ -23,6 +23,9 @@ defmodule ChatApp.Chat.Repository do
     |> Enum.reverse()
   end
 
+  @doc "A message changeset for the composer, validated without touching the database."
+  def change_message(attrs \\ %{}), do: Message.changeset(%Message{}, attrs)
+
   @doc "Inserts a message. Internal — `Chat.post_message/2` is the public path."
   def create_message(user_id, body) do
     %Message{user_id: user_id}
