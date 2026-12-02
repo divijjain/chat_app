@@ -503,18 +503,47 @@ unexpected failures.
 
 ### the one place we match on a constraint error
 The find-or-create race is the exception that proves the rule — we match on a
-specific, expected database constraint, not on arbitrary failure:
+specific, expected database constraint, not on arbitrary failure. Losing the
+race means the winner's row is the one we wanted, so we re-fetch it; anything
+else is a real validation failure and propagates:
 
 ```elixir
-case Repository.create_user(%{name: name}) do
-  {:ok, user} -> {:ok, user}
-  {:error, %Ecto.Changeset{errors: [name: {_, [constraint: :unique, _]}]}} ->
-    Repository.get_user_by_name(name)   # lost the race; the winner's row is ours
-  {:error, changeset} -> {:error, changeset}
+defp create(name) do
+  case Repository.create_user(%{name: name}) do
+    {:ok, user} -> {:ok, user}
+    {:error, changeset} -> resolve_conflict(changeset, name)
+  end
+end
+
+defp resolve_conflict(changeset, name) do
+  if name_taken?(changeset) do
+    Repository.get_user_by_name(name)
+  else
+    {:error, changeset}
+  end
+end
+
+defp name_taken?(%Ecto.Changeset{errors: errors}) do
+  Enum.any?(errors, fn {field, {_message, opts}} ->
+    field == :name and Keyword.get(opts, :constraint) == :unique
+  end)
 end
 ```
 
-Expected and handled. Anything else propagates.
+**Ask the changeset a question; do not match its shape.** The tempting version
+is one clause:
+
+```elixir
+{:error, %Ecto.Changeset{errors: [name: {_, [constraint: :unique, _]}]}} ->
+```
+
+It passes a test and is wrong in two ways. The outer list pins the changeset to
+*exactly one* error, so a unique violation arriving alongside any other error
+stops matching. The inner list pins `opts` to two entries in that order, which
+is Ecto's current shape, not a contract. Both failures are silent and identical:
+the race falls through to the catch-all and a user who should have been handed
+the winner's row gets a changeset instead. A predicate over `errors` has neither
+pin, and names the condition it is testing.
 
 ---
 
@@ -836,20 +865,62 @@ Getting this wrong produces `DBConnection.OwnershipError` from inside a presence
 callback, and the error points nowhere near the cause.
 
 ### asserting on presence leaves
-The tracker broadcasts on its own schedule. Poll with a small helper rather than
-`:timer.sleep/1`:
+Assert on the proxy message. `assert_receive` already waits, so a single-node
+test needs no polling helper and no `:timer.sleep/1`:
 
 ```elixir
-defp eventually(fun, retries \\ 20)
-defp eventually(fun, 0), do: fun.()
-defp eventually(fun, retries) do
-  fun.()
-rescue
-  ExUnit.AssertionError ->
-    Process.sleep(25)
-    eventually(fun, retries - 1)
+describe "losing a connection" do
+  test "takes the user offline" do
+    %{id: id} = user = user_fixture()
+    tab = open_tab(user)
+    assert_receive {:presence, {:join, ^id}}
+
+    close_tab(tab)
+
+    assert_receive {:presence, {:leave, ^id}}
+    refute online?(user)
+  end
+end
+
+defp online?(user), do: MapSet.member?(Presence.online_ids(), user.id)
+```
+
+A tab is a real process, and it is closed with a monitor rather than a sleep:
+
+```elixir
+defp open_tab(user) do
+  test = self()
+
+  pid =
+    spawn(fn ->
+      {:ok, _ref} = Presence.track_user(user)
+      send(test, {:tracked, self()})
+
+      receive do
+        :close -> :ok
+      end
+    end)
+
+  assert_receive {:tracked, ^pid}
+  pid
+end
+
+defp close_tab(pid) do
+  ref = Process.monitor(pid)
+  send(pid, :close)
+  assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
 end
 ```
+
+Why no polling: a local `track` or process exit runs the diff *synchronously*
+inside the tracker shard, so only a couple of message hops separate the cause
+from the notification. The tracker's 1500ms `broadcast_period` governs
+replication between nodes, which a single-node test never waits on. By the time
+the leave message arrives the shard's table is already updated, so reading
+`online_ids/0` straight afterwards is safe.
+
+Presence tests are `async: false` — the tracker is global — so assert membership
+for specific ids rather than on the whole set.
 
 ---
 
