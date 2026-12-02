@@ -402,13 +402,14 @@ confuse the two, and never poll.
 Every LiveView subscribing to the raw presence topic and calling `Presence.list/1`
 on each diff means every LiveView process holds the whole presence map on its own
 heap. Instead, implement the optional `init/1` and `handle_metas/4` callbacks and
-let the tracker publish small messages:
+let the tracker publish small messages on a topic of its own:
 
 ```elixir
 defmodule ChatApp.Presence do
   use Phoenix.Presence, otp_app: :chat_app, pubsub_server: ChatApp.PubSub
 
-  @topic "chat:lobby"
+  @topic "presence:lobby"
+  @proxy_topic "presence:lobby:clients"
 
   def track_user(user), do: track(self(), @topic, to_string(user.id), %{})
 
@@ -416,18 +417,24 @@ defmodule ChatApp.Presence do
     @topic |> list() |> Map.keys() |> MapSet.new(&String.to_integer/1)
   end
 
-  def subscribe, do: Phoenix.PubSub.subscribe(ChatApp.PubSub, "proxy:#{@topic}")
+  def subscribe, do: Phoenix.PubSub.subscribe(ChatApp.PubSub, @proxy_topic)
 
+  @impl true
   def init(_opts), do: {:ok, %{}}
 
-  def handle_metas(topic, %{joins: joins, leaves: leaves}, _presences, state) do
-    for {id, _} <- joins, do: local_notify(topic, {:join, String.to_integer(id)})
-    for {id, _} <- leaves, do: local_notify(topic, {:leave, String.to_integer(id)})
+  @impl true
+  def handle_metas(_topic, %{joins: joins, leaves: leaves}, presences, state) do
+    for {id, _meta} <- joins, do: notify({:join, String.to_integer(id)})
+
+    for {id, _meta} <- leaves, not Map.has_key?(presences, id) do
+      notify({:leave, String.to_integer(id)})
+    end
+
     {:ok, state}
   end
 
-  defp local_notify(topic, payload) do
-    Phoenix.PubSub.local_broadcast(ChatApp.PubSub, "proxy:#{topic}", {:presence, payload})
+  defp notify(payload) do
+    Phoenix.PubSub.local_broadcast(ChatApp.PubSub, @proxy_topic, {:presence, payload})
   end
 end
 ```
@@ -444,7 +451,23 @@ def handle_info({:presence, {:leave, id}}, socket) do
 end
 ```
 
-Two details that matter:
+Four details that matter, the first two learned the hard way:
+
+- **The tracked topic is not the chat topic.** `Phoenix.Presence.handle_diff/2`
+  `local_broadcast`s a `%Phoenix.Socket.Broadcast{event: "presence_diff"}` to the
+  tracked topic *unconditionally* — implementing `handle_metas/4` adds a second
+  notification, it does not replace the first. Track on the same topic `Chat`
+  publishes to and every `Chat.subscribe/0` caller receives a `presence_diff` it
+  has no `handle_info` clause for, which crashes the LiveView and gives back the
+  per-process bookkeeping the proxy exists to avoid. Keep the two topics
+  distinct, and assert the separation in a test — it is invisible until it
+  breaks, and the crash points nowhere near the cause.
+- **Suppress a leave while the user still has metas.** The diff reports one leave
+  per *connection*, so an unguarded `MapSet.delete` marks somebody offline the
+  moment they close one of two tabs. `handle_metas/4`'s third argument is the
+  post-merge presence map, and Phoenix removes a key only once its last meta
+  goes, so `Map.has_key?/2` against it is exactly the "last tab closed" test.
+  This guard is what makes the multi-tab rule above true in practice.
 - `local_broadcast`, not `broadcast`. The tracker on every node receives the same
   diff, so each node notifies its own subscribers. A cluster-wide broadcast would
   deliver N copies.
