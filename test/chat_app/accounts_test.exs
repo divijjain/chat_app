@@ -115,6 +115,89 @@ defmodule ChatApp.AccountsTest do
     end
   end
 
+  describe "find_or_create_user/1" do
+    test "creates a user that does not exist yet" do
+      assert {:ok, user} = Accounts.find_or_create_user("Divij")
+      assert user.name == "Divij"
+      assert Enum.map(Accounts.list_users(), & &1.id) == [user.id]
+    end
+
+    test "returns the existing user instead of creating a second" do
+      {:ok, first} = Accounts.find_or_create_user("Divij")
+      {:ok, second} = Accounts.find_or_create_user("Divij")
+
+      assert second.id == first.id
+      assert length(Accounts.list_users()) == 1
+    end
+
+    test "matches an existing user regardless of case" do
+      {:ok, original} = Accounts.find_or_create_user("Divij")
+
+      for spelling <- ["divij", "DIVIJ", "dIvIj"] do
+        assert {:ok, user} = Accounts.find_or_create_user(spelling)
+        assert user.id == original.id
+        assert user.name == "Divij"
+      end
+
+      assert length(Accounts.list_users()) == 1
+    end
+
+    test "trims the submitted name" do
+      assert {:ok, user} = Accounts.find_or_create_user("  Divij  ")
+      assert user.name == "Divij"
+    end
+
+    test "matches an existing user after trimming" do
+      {:ok, original} = Accounts.find_or_create_user("Divij")
+
+      assert {:ok, user} = Accounts.find_or_create_user("   divij   ")
+      assert user.id == original.id
+    end
+
+    test "rejects a blank name" do
+      assert {:error, changeset} = Accounts.find_or_create_user("")
+      assert "can't be blank" in errors_on(changeset).name
+      assert Accounts.list_users() == []
+    end
+
+    test "rejects a whitespace-only name" do
+      assert {:error, changeset} = Accounts.find_or_create_user("     ")
+      assert "can't be blank" in errors_on(changeset).name
+      assert Accounts.list_users() == []
+    end
+
+    test "rejects a name longer than 30 characters" do
+      assert {:error, changeset} = Accounts.find_or_create_user(String.duplicate("a", 31))
+      assert "should be at most 30 character(s)" in errors_on(changeset).name
+      assert Accounts.list_users() == []
+    end
+
+    test "raises on a non-binary name" do
+      assert_raise FunctionClauseError, fn -> Accounts.find_or_create_user(nil) end
+    end
+  end
+
+  describe "find_or_create_user/1 under concurrency" do
+    test "twenty simultaneous joins of the same name yield one user" do
+      results =
+        1..20
+        |> Task.async_stream(fn _ -> Accounts.find_or_create_user("Divij") end,
+          max_concurrency: 20,
+          timeout: :infinity
+        )
+        |> Enum.map(fn {:ok, result} -> result end)
+
+      assert Enum.all?(results, &match?({:ok, _}, &1)),
+             "every caller must get a user, not a constraint error"
+
+      ids = results |> Enum.map(fn {:ok, user} -> user.id end) |> Enum.uniq()
+      assert length(ids) == 1, "all callers must receive the same user"
+
+      assert [user] = Accounts.list_users()
+      assert user.name == "Divij"
+    end
+  end
+
   describe "get_user_by_name/1" do
     test "finds a user by exact name" do
       user = user_fixture(name: "Divij")

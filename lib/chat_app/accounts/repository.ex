@@ -38,7 +38,7 @@ defmodule ChatApp.Accounts.Repository do
     end
   end
 
-  @doc "Inserts a user. Internal — `Accounts.join/1` is the public path."
+  @doc "Inserts a user. Internal — `Accounts.find_or_create_user/1` is the public path."
   def create_user(attrs) do
     %User{}
     |> User.changeset(attrs)
