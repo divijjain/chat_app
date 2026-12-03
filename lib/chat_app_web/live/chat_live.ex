@@ -22,6 +22,7 @@ defmodule ChatAppWeb.ChatLive do
 
     {:ok,
      socket
+     |> assign(page_title: "The room")
      |> assign(form: to_form(Chat.change_message()))
      |> RosterAssigns.assign_roster()
      |> stream(:messages, Chat.list_recent_messages())}

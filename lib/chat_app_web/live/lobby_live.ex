@@ -18,6 +18,7 @@ defmodule ChatAppWeb.LobbyLive do
 
     {:ok,
      socket
+     |> assign(page_title: "Lobby")
      |> assign(form: to_form(Accounts.change_user()), trigger_submit: false)
      |> RosterAssigns.assign_roster()}
   end

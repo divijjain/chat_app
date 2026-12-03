@@ -37,9 +37,8 @@ defmodule ChatAppWeb.Layouts do
     ~H"""
     <header class="border-b border-base-300 px-4 py-3 sm:px-6 lg:px-8">
       <div class="mx-auto flex max-w-4xl items-center justify-between gap-4">
-        <a href={~p"/"} class="flex w-fit items-center gap-2">
-          <span class="size-2 rounded-full bg-primary" aria-hidden="true" />
-          <span class="text-sm font-semibold tracking-tight">chat_app</span>
+        <a href={~p"/"} class="w-fit text-sm font-semibold tracking-tight">
+          Chat App
         </a>
         <.theme_toggle />
       </div>
