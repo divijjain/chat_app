@@ -35,10 +35,10 @@ defmodule ChatAppWeb.Layouts do
 
   def app(assigns) do
     ~H"""
-    <header class="border-b border-zinc-100 px-4 py-3 sm:px-6 lg:px-8 dark:border-zinc-800">
+    <header class="border-b border-base-300 px-4 py-3 sm:px-6 lg:px-8">
       <div class="mx-auto flex max-w-4xl items-center justify-between gap-4">
         <a href={~p"/"} class="flex w-fit items-center gap-2">
-          <span class="size-2 rounded-full bg-emerald-500" aria-hidden="true" />
+          <span class="size-2 rounded-full bg-primary" aria-hidden="true" />
           <span class="text-sm font-semibold tracking-tight">chat_app</span>
         </a>
         <.theme_toggle />
@@ -111,8 +111,8 @@ defmodule ChatAppWeb.Layouts do
   """
   def theme_toggle(assigns) do
     ~H"""
-    <div class="card relative flex flex-row items-center border-2 border-base-300 bg-base-300 rounded-full">
-      <div class="absolute w-1/3 h-full rounded-full border-1 border-base-200 bg-base-100 brightness-200 left-0 [[data-theme=light]_&]:left-1/3 [[data-theme=dark]_&]:left-2/3 [[data-theme-source=system]_&]:!left-0 transition-[left]" />
+    <div class="relative flex flex-row items-center rounded-full border border-base-300 bg-base-200">
+      <div class="absolute left-0 h-full w-1/3 rounded-full border border-base-300 bg-base-100 transition-[left] [[data-theme=light]_&]:left-1/3 [[data-theme=dark]_&]:left-2/3 [[data-theme-source=system]_&]:!left-0" />
 
       <button
         class="flex p-2 cursor-pointer w-1/3"

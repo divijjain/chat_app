@@ -60,10 +60,10 @@ defmodule ChatAppWeb.ChatLive do
       <div class="flex flex-col gap-4">
         <header class="flex items-center justify-between gap-4">
           <div>
-            <h1 class="text-2xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
+            <h1 class="text-2xl font-semibold tracking-tight text-base-content">
               The room
             </h1>
-            <p class="text-sm text-zinc-500">
+            <p class="text-sm text-base-content/60">
               Here as <span class="font-medium">{@current_user.name}</span>
             </p>
           </div>
@@ -72,7 +72,7 @@ defmodule ChatAppWeb.ChatLive do
             <.link
               navigate={~p"/"}
               id="lobby-link"
-              class="text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"
+              class="text-base-content/60 hover:text-base-content"
             >
               Lobby
             </.link>
@@ -80,7 +80,7 @@ defmodule ChatAppWeb.ChatLive do
               href={~p"/leave"}
               method="delete"
               id="leave-link"
-              class="text-zinc-500 underline decoration-dotted hover:text-zinc-900 dark:hover:text-zinc-100"
+              class="text-base-content/60 underline decoration-dotted hover:text-base-content"
             >
               Leave
             </.link>
@@ -88,14 +88,21 @@ defmodule ChatAppWeb.ChatLive do
         </header>
 
         <div class="flex min-h-0 flex-1 gap-6">
-          <section class="flex min-h-0 min-w-0 flex-1 flex-col rounded-xl border border-zinc-200 dark:border-zinc-700">
+          <section class="flex min-h-0 min-w-0 flex-1 flex-col rounded-box border border-base-300">
             <div
               id="message-scroll"
               phx-hook=".AutoScroll"
               class="h-[60vh] overflow-y-auto overscroll-contain"
             >
-              <div id="messages" phx-update="stream" class="flex flex-col gap-4 p-4">
-                <div id="messages-empty" class="hidden text-sm text-zinc-500 only:block">
+              <div
+                id="messages"
+                phx-update="stream"
+                role="log"
+                aria-live="polite"
+                aria-label="Messages"
+                class="flex flex-col gap-4 p-4"
+              >
+                <div id="messages-empty" class="hidden text-sm text-base-content/60 only:block">
                   Nothing said yet. Go first.
                 </div>
                 <div :for={{dom_id, message} <- @streams.messages} id={dom_id}>
@@ -112,13 +119,14 @@ defmodule ChatAppWeb.ChatLive do
               id="message-form"
               phx-hook=".ClearOnSent"
               phx-submit="send"
-              class="flex items-start gap-2 border-t border-zinc-200 p-3 dark:border-zinc-700"
+              class="flex items-start gap-2 border-t border-base-300 p-3"
             >
               <div class="min-w-0 flex-1">
                 <.input
                   field={@form[:body]}
                   type="text"
                   placeholder="Say something…"
+                  aria-label="Message"
                   autocomplete="off"
                 />
               </div>

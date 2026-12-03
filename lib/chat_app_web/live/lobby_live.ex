@@ -48,10 +48,10 @@ defmodule ChatAppWeb.LobbyLive do
     <Layouts.app flash={@flash}>
       <div class="space-y-8">
         <header class="space-y-1">
-          <h1 class="text-2xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
+          <h1 class="text-2xl font-semibold tracking-tight text-base-content">
             Lobby
           </h1>
-          <p class="text-sm text-zinc-500">
+          <p class="text-sm text-base-content/60">
             Pick a name to join the room. Reusing a name picks that person back up.
           </p>
         </header>
@@ -59,16 +59,16 @@ defmodule ChatAppWeb.LobbyLive do
         <div
           :if={@current_user}
           id="joined-notice"
-          class="flex items-center justify-between gap-4 rounded-lg border border-zinc-200 px-4 py-3 dark:border-zinc-700"
+          class="flex items-center justify-between gap-4 rounded-box border border-base-300 px-4 py-3"
         >
-          <p class="text-sm text-zinc-700 dark:text-zinc-300">
+          <p class="text-sm text-base-content/80">
             Joined as <span class="font-medium">{@current_user.name}</span>
           </p>
           <div class="flex items-center gap-4">
             <.link
               navigate={~p"/chat"}
               id="enter-room-link"
-              class="text-sm font-medium text-emerald-700 hover:underline dark:text-emerald-400"
+              class="text-sm font-medium text-primary hover:underline"
             >
               Enter the room <span aria-hidden="true">&rarr;</span>
             </.link>
@@ -76,7 +76,7 @@ defmodule ChatAppWeb.LobbyLive do
               href={~p"/leave"}
               method="delete"
               id="leave-link"
-              class="text-sm text-zinc-500 underline decoration-dotted hover:text-zinc-900 dark:hover:text-zinc-100"
+              class="text-sm text-base-content/60 underline decoration-dotted hover:text-base-content"
             >
               Leave
             </.link>

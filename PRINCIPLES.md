@@ -774,10 +774,32 @@ sloppy: semantic HTML, declared attrs, correct change tracking.
   and they document the contract.
 - Extract repeated UI into function components once it appears twice.
 - No inline conditional with more than two branches; extract a private function.
-- Plain Tailwind, consistently. Do not mix daisyUI component classes with plain
-  Tailwind on the same element — they override each other.
+- **One colour vocabulary: the theme tokens.** `base-100`/`base-200`/`base-300`
+  for surfaces, `base-content` for text (with `/60`, `/80` for muted), `primary`
+  for the accent, `error` for failure, and the `radius-*` scale for corners. A
+  raw palette value in a template — `text-zinc-500`, `bg-emerald-500` — is a
+  bug: a design decision made at a call site where nobody will find it again.
+- **No `dark:` at a call site.** The tokens carry both themes, so a `dark:`
+  variant in a template means the colour was literal rather than semantic.
+  There are zero `dark:` variants in `lib/chat_app_web`, and that is the test.
+- **daisyUI supplies tokens, not components.** `btn`, `card`, `alert`, `toast`,
+  `input` and `fieldset` are not used anywhere; our components own their markup.
+  This is a reversal of the earlier rule, which banned *mixing* daisyUI and
+  plain Tailwind on one element. That banned the collision rather than the
+  cause, and the generated components broke it on six elements anyway.
+- **Variants are attrs, never class strings at the call site.**
+  `<.button variant="primary">`, not `class="btn btn-primary"`. The attr is
+  compile-time validated by `values:`; a class string is checked by nobody.
 - HEEx escapes interpolation by default, which is what makes user-submitted
   message bodies safe. Never reach for `raw/1` on user content.
+- **Every interactive control has an accessible name.** A placeholder is not a
+  label. Pass `label` to `<.input>`, or `aria-label` where the design has no
+  room for visible text. An empty `<label>` element is worse than none: it
+  makes the field announce as blank.
+- **A region that updates without user interaction announces itself.** The
+  message list carries `role="log"` and `aria-live="polite"`, because the whole
+  point of the app is messages arriving with no interaction to notice — which
+  is exactly the case a screen reader user cannot see.
 
 ### the message stream
 ```heex

@@ -16,15 +16,15 @@ defmodule ChatAppWeb.ChatComponents do
   def roster(assigns) do
     ~H"""
     <section id={@id} class={@class}>
-      <h2 class="text-xs font-semibold uppercase tracking-wide text-zinc-500">
+      <h2 class="text-xs font-semibold uppercase tracking-wide text-base-content/60">
         People <span class="tabular-nums">({length(@entries)})</span>
       </h2>
 
-      <p :if={@entries == []} class="py-3 text-sm text-zinc-500">
+      <p :if={@entries == []} class="py-3 text-sm text-base-content/60">
         Nobody has joined yet.
       </p>
 
-      <ul class="divide-y divide-zinc-100 dark:divide-zinc-800">
+      <ul class="divide-y divide-base-300">
         <li
           :for={entry <- @entries}
           :key={entry.id}
@@ -32,7 +32,7 @@ defmodule ChatAppWeb.ChatComponents do
           class="flex items-center gap-2.5 py-2"
         >
           <.status_dot status={entry.status} />
-          <span class="truncate text-sm text-zinc-800 dark:text-zinc-200">{entry.name}</span>
+          <span class="truncate text-sm text-base-content">{entry.name}</span>
         </li>
       </ul>
     </section>
@@ -49,20 +49,20 @@ defmodule ChatAppWeb.ChatComponents do
       <header class="flex items-baseline gap-2">
         <span class={[
           "text-sm font-medium",
-          @own && "text-emerald-700 dark:text-emerald-400",
-          !@own && "text-zinc-900 dark:text-zinc-100"
+          @own && "text-primary",
+          !@own && "text-base-content"
         ]}>
-          {@message.author.name}<span :if={@own} class="font-normal text-zinc-400">&nbsp;(you)</span>
+          {@message.author.name}<span :if={@own} class="font-normal text-base-content/50">&nbsp;(you)</span>
         </span>
         <time
           datetime={DateTime.to_iso8601(@message.inserted_at)}
-          class="text-xs tabular-nums text-zinc-400 opacity-0 transition-opacity group-hover:opacity-100"
+          class="text-xs tabular-nums text-base-content/50 opacity-0 transition-opacity group-hover:opacity-100"
         >
           {Calendar.strftime(@message.inserted_at, "%H:%M")}
         </time>
       </header>
 
-      <p class="whitespace-pre-wrap break-words text-sm text-zinc-700 dark:text-zinc-300">
+      <p class="whitespace-pre-wrap break-words text-sm text-base-content/80">
         {@message.body}
       </p>
     </article>
@@ -77,8 +77,8 @@ defmodule ChatAppWeb.ChatComponents do
     <span
       class={[
         "inline-block size-2 shrink-0 rounded-full transition-colors",
-        @status == :online && "bg-emerald-500",
-        @status == :offline && "bg-zinc-300 dark:bg-zinc-600"
+        @status == :online && "bg-primary",
+        @status == :offline && "bg-base-content/25"
       ]}
       title={status_label(@status)}
       aria-label={status_label(@status)}

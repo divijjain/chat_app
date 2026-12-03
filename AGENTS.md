@@ -41,7 +41,12 @@ custom classes must fully style the input
 
 - **Always use and maintain this import syntax** in the app.css file for projects generated with `phx.new`
 - **Never** use `@apply` when writing raw css
-- **Always** manually write your own tailwind-based components instead of using daisyUI for a unique, world-class design
+- **Write your own components; use daisyUI only for its theme tokens.** New components are
+plain Tailwind over the tokens defined in `app.css` (`base-100`, `base-200`, `base-300`,
+`base-content`, `primary`, `error`, and the `radius-*` scale). **Never** add a daisyUI
+component class (`btn`, `card`, `alert`, `toast`, `input`, `fieldset`, `table`) to anything
+you write. Distinctiveness comes from our own markup and our own token values, not from
+refusing the token layer
 - Out of the box **only the app.js and app.css bundles are supported**
   - You cannot reference an external vendor'd script `src` or link `href` in the layouts
   - You must import the vendor deps into app.js and app.css to use them

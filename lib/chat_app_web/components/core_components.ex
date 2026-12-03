@@ -6,12 +6,11 @@ defmodule ChatAppWeb.CoreComponents do
   removed: flash notices, a button, a text input with errors, a heroicon, and
   the changeset-error translation the session controller shares with the forms.
 
-  The foundation for styling is Tailwind CSS, a utility-first CSS framework,
-  augmented with daisyUI, a Tailwind CSS plugin that provides UI components
-  and themes. Here are useful references:
-
-    * [daisyUI](https://daisyui.com/docs/intro/) - a good place to get
-      started and see the available components.
+  Styling is plain Tailwind over the daisyUI *theme tokens* defined in
+  `app.css` — `base-100`, `base-content`, `primary`, `error` and the `radius-*`
+  scale. daisyUI's component classes (`btn`, `card`, `alert`, `input`) are not
+  used anywhere: see `PRINCIPLES.md` §10. The tokens carry both themes, which
+  is why no template here needs a `dark:` variant. Useful references:
 
     * [Tailwind CSS](https://tailwindcss.com) - the foundational framework
       we build on. You will use it for layout, sizing, flexbox, grid, and
@@ -62,23 +61,37 @@ defmodule ChatAppWeb.CoreComponents do
       id={@id}
       phx-click={JS.push("lv:clear-flash", value: %{key: @kind}) |> hide("##{@id}")}
       role="alert"
-      class="toast toast-top toast-end z-50"
+      class="fixed top-4 right-4 z-50 w-80 max-w-[calc(100vw-2rem)] sm:w-96"
       {@rest}
     >
       <div class={[
-        "alert w-80 sm:w-96 max-w-80 sm:max-w-96 text-wrap",
-        @kind == :info && "alert-info",
-        @kind == :error && "alert-error"
+        "flex items-start gap-3 rounded-box border bg-base-100 p-4 text-sm text-wrap shadow-lg",
+        @kind == :info && "border-base-300",
+        @kind == :error && "border-error/40"
       ]}>
-        <.icon :if={@kind == :info} name="hero-information-circle" class="size-5 shrink-0" />
-        <.icon :if={@kind == :error} name="hero-exclamation-circle" class="size-5 shrink-0" />
-        <div>
-          <p :if={@title} class="font-semibold">{@title}</p>
-          <p>{msg}</p>
+        <.icon
+          :if={@kind == :error}
+          name="hero-exclamation-circle"
+          class="size-5 shrink-0 text-error"
+        />
+        <.icon
+          :if={@kind == :info}
+          name="hero-information-circle"
+          class="size-5 shrink-0 text-primary"
+        />
+        <div class="min-w-0 flex-1">
+          <p :if={@title} class="font-semibold text-base-content">{@title}</p>
+          <p class="text-base-content/80">{msg}</p>
         </div>
-        <div class="flex-1" />
-        <button type="button" class="group self-start cursor-pointer" aria-label={gettext("close")}>
-          <.icon name="hero-x-mark" class="size-5 opacity-40 group-hover:opacity-70" />
+        <button
+          type="button"
+          class="group shrink-0 cursor-pointer self-start"
+          aria-label={gettext("close")}
+        >
+          <.icon
+            name="hero-x-mark"
+            class="size-5 text-base-content/40 transition-colors group-hover:text-base-content"
+          />
         </button>
       </div>
     </div>
@@ -99,12 +112,21 @@ defmodule ChatAppWeb.CoreComponents do
   attr :variant, :string, values: ~w(primary)
   slot :inner_block, required: true
 
+  @base_button_class "inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 \
+                      rounded-field px-4 py-2 text-sm font-medium transition-colors \
+                      focus-visible:outline-2 focus-visible:outline-offset-2 \
+                      focus-visible:outline-primary disabled:pointer-events-none \
+                      disabled:opacity-50"
+
   def button(%{rest: rest} = assigns) do
-    variants = %{"primary" => "btn-primary", nil => "btn-primary btn-soft"}
+    variants = %{
+      "primary" => "bg-primary text-primary-content hover:bg-primary/90",
+      nil => "bg-primary/10 text-primary hover:bg-primary/20"
+    }
 
     assigns =
       assign_new(assigns, :class, fn ->
-        ["btn", Map.fetch!(variants, assigns[:variant])]
+        [@base_button_class, Map.fetch!(variants, assigns[:variant])]
       end)
 
     if rest[:href] || rest[:navigate] || rest[:patch] do
@@ -179,21 +201,25 @@ defmodule ChatAppWeb.CoreComponents do
   # All other inputs text, datetime-local, url, password, etc. are handled here...
   def input(assigns) do
     ~H"""
-    <div class="fieldset mb-2">
-      <label for={@id}>
-        <span :if={@label} class="label mb-1">{@label}</span>
-        <input
-          type={@type}
-          name={@name}
-          id={@id}
-          value={Form.normalize_value(@type, @value)}
-          class={[
-            @class || "w-full input",
-            @errors != [] && (@error_class || "input-error")
-          ]}
-          {@rest}
-        />
+    <div>
+      <label :if={@label} for={@id} class="mb-1 block text-sm font-medium text-base-content">
+        {@label}
       </label>
+      <input
+        type={@type}
+        name={@name}
+        id={@id}
+        value={Form.normalize_value(@type, @value)}
+        class={[
+          @class ||
+            "w-full rounded-field border bg-base-100 px-3 py-2 text-sm text-base-content \
+             placeholder:text-base-content/40 focus:outline-2 focus:outline-offset-0 \
+             focus:outline-primary",
+          @errors == [] && "border-base-300",
+          @errors != [] && (@error_class || "border-error")
+        ]}
+        {@rest}
+      />
       <.error :for={msg <- @errors}>{msg}</.error>
     </div>
     """
