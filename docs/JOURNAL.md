@@ -153,3 +153,40 @@ Torn down afterwards, volume included.
 Also added `credo --strict` to the `precommit` alias. Both `PLAN.md` row 14 and
 §9 assume credo is clean at the end, and nothing was enforcing it per commit; it
 happened to pass throughout, which is luck rather than a process.
+
+## 2026-12-03 — removing the scaffold we never used (post-plan)
+
+A readability pass over what `mix phx.new` left behind. Nothing in the domain
+code moved: every function in both contexts, both repositories, both actions,
+`Presence`, `Roster`, `RosterAssigns` and `UserSession` has a caller, and the
+test support helpers are all used too. The dead weight was entirely generated
+code for features this app does not have.
+
+Out: the whole mailer stack (`ChatApp.Mailer`, the `:swoosh` dep, its config in
+four files, the runtime comment block and the `/dev/mailbox` route) — no line of
+this app ever sent an email. The `:api` pipeline and its commented-out scope,
+since `:browser` is the only pipeline any route uses. `header/1`, `table/1` and
+`list/1` from `core_components.ex`, none of them ever rendered. The `hidden`,
+`checkbox`, `select` and `textarea` clauses of `input/1` — both forms in this
+app are `type="text"`. The `:channel` and `:live_component` macros in
+`chat_app_web.ex`, neither of which anything invokes. `priv/repo/seeds.exs`,
+which held comments and no seeds. `priv/static/images/logo.svg`, unreferenced.
+
+Trimming `input/1` is the one change that could bite later: a `type="select"`
+would otherwise fall through to the generic clause and render a nonsense
+`<input type="select">`. The generated `attr :type` already carries a `values:`
+list, so narrowing that list to the types that survive turns a future mistake
+into a compile-time error instead of a silently broken form. The docstring says
+where to get a clause back from.
+
+Kept deliberately: `:req`, because `AGENTS.md` names it the HTTP client to reach
+for and it should be there when something needs it; `dns_cluster`, which is
+wired into the supervision tree and is the thing that would make `Phoenix.Tracker`
+work across nodes; `ErrorJSON`, which `render_errors` still names; the LiveDashboard
+dev route; and `assets/tsconfig.json`, which costs nothing and buys editor
+completion. `gettext` stays because `translate_error/1` is the shared path
+between the forms and `SessionController`.
+
+`core_components.ex` went from 506 lines to 289. `precommit` is clean: no
+warnings, credo --strict quiet, 114 tests passing, and `mix assets.build`
+still produces both bundles.

@@ -1,12 +1,15 @@
 defmodule ChatAppWeb do
   @moduledoc """
-  The entrypoint for defining your web interface, such
-  as controllers, components, channels, and so on.
+  The entrypoint for defining your web interface: the router, the session
+  controller, the LiveViews, and the HTML components they share.
 
   This can be used in your application as:
 
+      use ChatAppWeb, :router
       use ChatAppWeb, :controller
+      use ChatAppWeb, :live_view
       use ChatAppWeb, :html
+      use ChatAppWeb, :verified_routes
 
   The definitions below will be executed for every controller,
   component, etc, so keep them short and clean, focused
@@ -30,12 +33,6 @@ defmodule ChatAppWeb do
     end
   end
 
-  def channel do
-    quote do
-      use Phoenix.Channel
-    end
-  end
-
   def controller do
     quote do
       use Phoenix.Controller, formats: [:html, :json]
@@ -56,21 +53,12 @@ defmodule ChatAppWeb do
     end
   end
 
-  def live_component do
-    quote do
-      use Phoenix.LiveComponent
-
-      unquote(html_helpers())
-    end
-  end
-
   def html do
     quote do
       use Phoenix.Component
 
       # Import convenience functions from controllers
-      import Phoenix.Controller,
-        only: [get_csrf_token: 0, view_module: 1, view_template: 1]
+      import Phoenix.Controller, only: [get_csrf_token: 0]
 
       # Include general helpers for rendering HTML
       unquote(html_helpers())
