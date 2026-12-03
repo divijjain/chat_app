@@ -28,8 +28,8 @@ Scope locked before any code was written:
 | Plain text, UTC | HEEx escapes interpolation, so bodies need no sanitising |
 
 Out of scope: auth, rate limiting, edit/delete, read receipts, typing
-indicators. The design is cluster-safe (PubSub and the presence CRDT both
-replicate), but no `libcluster` is configured.
+indicators. The design is cluster-safe — PubSub and the presence CRDT both
+replicate across nodes — but running it clustered is not part of this exercise.
 
 **Known hole.** With no auth, typing a name somebody already used makes you that
 user. Stated rather than hidden, because the fix isn't a patch to this design —
@@ -93,15 +93,50 @@ lib/chat_app_web/
   components/chat_components.ex   <.roster>, <.message_bubble>, <.status_dot>
 ```
 
-Supervised: `Telemetry`, `Repo`, `DNSCluster`, `Phoenix.PubSub`, `Presence`
-(tracker shards), `Endpoint`, plus one LiveView process per connected tab.
-
 A LiveView cannot write the Plug session — the only reason a controller exists
 in an otherwise LiveView-only app. The lobby form validates live, then
 `phx-trigger-action` hands it to the browser for a real POST so the cookie gets
 written.
 
-**Message flow, send to render:**
+### OTP: how chat and presence talk
+
+Supervised: `Telemetry`, `Repo`, `Phoenix.PubSub`, `Presence` (tracker shards),
+`Endpoint` — plus one LiveView process **per connection, not per user**. That
+gap is the whole presence design.
+
+```
+   Divij, tab 1     Divij, tab 2      Alice, tab 1
+        │                │                 │
+   ┌────┴─────┐    ┌─────┴────┐     ┌──────┴───┐
+   │ ChatLive │    │ ChatLive │     │ ChatLive │    3 processes
+   └────┬─────┘    └─────┬────┘     └──────┬───┘
+        └────────────────┼─────────────────┘
+                         │
+                 Phoenix.PubSub bus
+          ┌──────────────┴──────────────┐
+   "chat:lobby"                    Tracker CRDT
+   fan-out per CONNECTION          keyed per USER
+   -> 3 deliveries                 -> Divij [meta, meta], Alice [meta]
+                                   -> roster shows 2 dots
+```
+
+Chat and presence share nothing but the bus: different state, different topics,
+different delivery scope.
+
+| Topic | Published by | Delivery | Subscribed by |
+|---|---|---|---|
+| `chat:lobby` | `Chat.Events` | `broadcast` — cluster-wide | ChatLive |
+| `presence:lobby` | the tracker, automatically | cluster-wide | **nobody** |
+| `presence:lobby:clients` | `Presence.handle_metas/4` | `local_broadcast` — node-local | ChatLive + LobbyLive |
+
+The middle row is why there are three topics and not two. Phoenix publishes
+`presence_diff` to the tracked topic whether or not you implement
+`handle_metas/4`, so the tracked topic must not be the one `Chat` uses —
+otherwise every ChatLive receives a message it has no clause for. And
+`handle_metas/4` runs on every node against its own replica, so it broadcasts
+locally; cluster-wide would deliver each join once per node.
+
+**Sending a message:**
 
 ```
 ChatLive --phx-submit--> Chat.post_message(user_id, body)
@@ -118,6 +153,27 @@ The sender doesn't insert locally. It broadcasts and receives its own message
 back like everyone else: one rendering path for every client, and a broken
 broadcast fails loudly for the author instead of silently for everyone else.
 
+**Opening or closing a tab:**
+
+```
+ChatLive mount --> Presence.track_user(self())    only the room tracks;
+                          │                       the lobby does not
+                   Tracker: {user_id => metas}, monitors the pid
+                          │
+                          └─> handle_metas/4 --> local_broadcast
+                                 join  -> always
+                                 leave -> only if no metas remain for that id
+                                            │
+                        ChatLive + LobbyLive handle_info({:presence, event})
+                                            │
+                     RosterAssigns.apply_presence -> Roster.build -> re-render
+```
+
+Two things fall out of this. A tab that dies — crash, closed laptop, lost
+network — needs no cleanup code, because the tracker monitors the pid and the
+`DOWN` fires the leave. And two tabs collapse into one online user, because the
+leave branch checks for remaining metas before notifying anyone.
+
 ---
 
 ## 4. Design
@@ -130,9 +186,18 @@ with its schemas, queries and invariants behind it. Two thin contexts rather
 than symmetrical layers over two tables — structure is a cost paid for clarity,
 and nine layers over two tables buys the opposite.
 
-**Actions only where something is coordinated.** Two exist: the find-or-create
-race, and insert→preload→broadcast. Everything else is a repository call plus a
-delegate. No action per CRUD verb.
+**Actions only where something is coordinated.** One test decides: *does this
+need the result of one call to pick the next, or have a side effect beyond the
+write?* Yes → an action; no → a repository function plus a delegate. Two of the
+eight public functions qualify. `find_or_create_user/1` branches on a lookup,
+then on the insert failing the unique index when another connection claimed the
+name first — re-read, don't error. `post_message/2` must preload the author
+before broadcasting, and must broadcast nothing if the insert failed. The rest
+are single queries. `Presence` has no actions at all.
+
+Side effects alone don't earn one: `subscribe/0` and the broadcast itself live
+in `events.ex`, which owns the topic and knows *how* to publish. The action
+decides *when*. An action is a sequencer, not a wrapper per CRUD verb.
 
 **One repository per context holds every `Repo` call,** so a domain's
 persistence story is readable in one file and queries never leak into LiveViews.
@@ -157,11 +222,11 @@ unique index on `lower(name)`, not an application check that races. The message
 FK is `on_delete: :restrict`, so history can't be silently destroyed the day
 users become deletable.
 
-**Two presence details found by reading the dependency, not the guides.**
-Phoenix broadcasts `presence_diff` to the tracked topic unconditionally, so
-`handle_metas/4` *adds* a notification rather than replacing one — the tracked
-topic must differ from the one `Chat` publishes on. And the diff reports one
-leave per *connection*, which is what collapses two tabs into one online user.
+**The two presence details in §3 came from reading the dependency, not the
+guides.** That `handle_metas/4` adds a notification rather than replacing one,
+and that the diff reports one leave per *connection*, are both load-bearing and
+neither is in the documentation — the first dictates the three-topic layout, the
+second is what collapses two tabs into one online user.
 
 ---
 
