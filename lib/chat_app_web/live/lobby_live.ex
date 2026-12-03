@@ -47,19 +47,15 @@ defmodule ChatAppWeb.LobbyLive do
     ~H"""
     <Layouts.app flash={@flash}>
       <div class="space-y-8">
-        <header class="space-y-1">
-          <h1 class="text-2xl font-semibold tracking-tight text-base-content">
-            Lobby
-          </h1>
-          <p class="text-sm text-base-content/60">
-            Pick a name to join the room. Reusing a name picks that person back up.
-          </p>
-        </header>
+        <.page_header
+          title="Lobby"
+          subtitle="Pick a name to join the room. Reusing a name picks that person back up."
+        />
 
         <div
           :if={@current_user}
           id="joined-notice"
-          class="flex items-center justify-between gap-4 rounded-box border border-base-300 px-4 py-3"
+          class="card flex flex-row items-center justify-between gap-4 border border-base-300 px-4 py-3"
         >
           <p class="text-sm text-base-content/80">
             Joined as <span class="font-medium">{@current_user.name}</span>
@@ -72,14 +68,7 @@ defmodule ChatAppWeb.LobbyLive do
             >
               Enter the room <span aria-hidden="true">&rarr;</span>
             </.link>
-            <.link
-              href={~p"/leave"}
-              method="delete"
-              id="leave-link"
-              class="text-sm text-base-content/60 underline decoration-dotted hover:text-base-content"
-            >
-              Leave
-            </.link>
+            <.leave_link />
           </div>
         </div>
 

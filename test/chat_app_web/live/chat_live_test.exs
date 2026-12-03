@@ -117,6 +117,33 @@ defmodule ChatAppWeb.ChatLiveTest do
     end
   end
 
+  describe "scrolling to the latest message" do
+    test "marks the sender's own message as theirs", %{conn: conn, user: user} do
+      {:ok, view, _html} = conn |> join_as(user) |> live(~p"/chat")
+
+      view |> form("#message-form", message: %{body: "hello room"}) |> render_submit()
+
+      assert_push_event(view, "scroll-to-latest", %{own: true})
+    end
+
+    test "marks somebody else's message as not theirs", %{conn: conn, user: user} do
+      {:ok, view, _html} = conn |> join_as(user) |> live(~p"/chat")
+      other = user_fixture(name: "bob")
+
+      {:ok, _message} = Chat.post_message(other.id, "hello from bob")
+
+      assert_push_event(view, "scroll-to-latest", %{own: false})
+    end
+
+    test "does not scroll for a message that was rejected", %{conn: conn, user: user} do
+      {:ok, view, _html} = conn |> join_as(user) |> live(~p"/chat")
+
+      view |> form("#message-form", message: %{body: "   "}) |> render_submit()
+
+      refute_push_event(view, "scroll-to-latest", %{})
+    end
+  end
+
   describe "presence" do
     test "shows the arriving user as online in their own roster", %{conn: conn, user: user} do
       {:ok, view, _html} = conn |> join_as(user) |> live(~p"/chat")

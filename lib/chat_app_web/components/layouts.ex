@@ -111,8 +111,8 @@ defmodule ChatAppWeb.Layouts do
   """
   def theme_toggle(assigns) do
     ~H"""
-    <div class="relative flex flex-row items-center rounded-full border border-base-300 bg-base-200">
-      <div class="absolute left-0 h-full w-1/3 rounded-full border border-base-300 bg-base-100 transition-[left] [[data-theme=light]_&]:left-1/3 [[data-theme=dark]_&]:left-2/3 [[data-theme-source=system]_&]:!left-0" />
+    <div class="card relative flex flex-row items-center rounded-full border border-base-300 bg-base-300">
+      <div class="absolute left-0 h-full w-1/3 rounded-full border border-base-200 bg-base-100 transition-[left] [[data-theme=light]_&]:left-1/3 [[data-theme=dark]_&]:left-2/3 [[data-theme-source=system]_&]:!left-0" />
 
       <button
         class="flex p-2 cursor-pointer w-1/3"

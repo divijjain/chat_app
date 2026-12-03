@@ -6,11 +6,12 @@ defmodule ChatAppWeb.CoreComponents do
   removed: flash notices, a button, a text input with errors, a heroicon, and
   the changeset-error translation the session controller shares with the forms.
 
-  Styling is plain Tailwind over the daisyUI *theme tokens* defined in
-  `app.css` — `base-100`, `base-content`, `primary`, `error` and the `radius-*`
-  scale. daisyUI's component classes (`btn`, `card`, `alert`, `input`) are not
-  used anywhere: see `PRINCIPLES.md` §10. The tokens carry both themes, which
-  is why no template here needs a `dark:` variant. Useful references:
+  Components are daisyUI's, coloured by the theme tokens in `app.css`. Plain
+  Tailwind is for layout and spacing around a component, never for restyling
+  one — see `PRINCIPLES.md` §10. The tokens carry both themes, which is why no
+  template here needs a `dark:` variant. Useful references:
+
+    * [daisyUI](https://daisyui.com/docs/intro/) - the component vocabulary.
 
     * [Tailwind CSS](https://tailwindcss.com) - the foundational framework
       we build on. You will use it for layout, sizing, flexbox, grid, and
@@ -61,27 +62,19 @@ defmodule ChatAppWeb.CoreComponents do
       id={@id}
       phx-click={JS.push("lv:clear-flash", value: %{key: @kind}) |> hide("##{@id}")}
       role="alert"
-      class="fixed top-4 right-4 z-50 w-80 max-w-[calc(100vw-2rem)] sm:w-96"
+      class="toast toast-top toast-end z-50"
       {@rest}
     >
       <div class={[
-        "flex items-start gap-3 rounded-box border bg-base-100 p-4 text-sm text-wrap shadow-lg",
-        @kind == :info && "border-base-300",
-        @kind == :error && "border-error/40"
+        "alert w-80 max-w-[calc(100vw-2rem)] text-wrap sm:w-96",
+        @kind == :info && "alert-info",
+        @kind == :error && "alert-error"
       ]}>
-        <.icon
-          :if={@kind == :error}
-          name="hero-exclamation-circle"
-          class="size-5 shrink-0 text-error"
-        />
-        <.icon
-          :if={@kind == :info}
-          name="hero-information-circle"
-          class="size-5 shrink-0 text-primary"
-        />
+        <.icon :if={@kind == :info} name="hero-information-circle" class="size-5 shrink-0" />
+        <.icon :if={@kind == :error} name="hero-exclamation-circle" class="size-5 shrink-0" />
         <div class="min-w-0 flex-1">
-          <p :if={@title} class="font-semibold text-base-content">{@title}</p>
-          <p class="text-base-content/80">{msg}</p>
+          <p :if={@title} class="font-semibold">{@title}</p>
+          <p>{msg}</p>
         </div>
         <button
           type="button"
@@ -90,7 +83,7 @@ defmodule ChatAppWeb.CoreComponents do
         >
           <.icon
             name="hero-x-mark"
-            class="size-5 text-base-content/40 transition-colors group-hover:text-base-content"
+            class="size-5 opacity-40 transition-opacity group-hover:opacity-70"
           />
         </button>
       </div>
@@ -112,21 +105,12 @@ defmodule ChatAppWeb.CoreComponents do
   attr :variant, :string, values: ~w(primary)
   slot :inner_block, required: true
 
-  @base_button_class "inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 \
-                      rounded-field px-4 py-2 text-sm font-medium transition-colors \
-                      focus-visible:outline-2 focus-visible:outline-offset-2 \
-                      focus-visible:outline-primary disabled:pointer-events-none \
-                      disabled:opacity-50"
-
   def button(%{rest: rest} = assigns) do
-    variants = %{
-      "primary" => "bg-primary text-primary-content hover:bg-primary/90",
-      nil => "bg-primary/10 text-primary hover:bg-primary/20"
-    }
+    variants = %{"primary" => "btn-primary", nil => "btn-primary btn-soft"}
 
     assigns =
       assign_new(assigns, :class, fn ->
-        [@base_button_class, Map.fetch!(variants, assigns[:variant])]
+        ["btn", Map.fetch!(variants, assigns[:variant])]
       end)
 
     if rest[:href] || rest[:navigate] || rest[:patch] do
@@ -201,22 +185,16 @@ defmodule ChatAppWeb.CoreComponents do
   # All other inputs text, datetime-local, url, password, etc. are handled here...
   def input(assigns) do
     ~H"""
-    <div>
-      <label :if={@label} for={@id} class="mb-1 block text-sm font-medium text-base-content">
-        {@label}
-      </label>
+    <div class="fieldset">
+      <label :if={@label} for={@id} class="label mb-1">{@label}</label>
       <input
         type={@type}
         name={@name}
         id={@id}
         value={Form.normalize_value(@type, @value)}
         class={[
-          @class ||
-            "w-full rounded-field border bg-base-100 px-3 py-2 text-sm text-base-content \
-             placeholder:text-base-content/40 focus:outline-2 focus:outline-offset-0 \
-             focus:outline-primary",
-          @errors == [] && "border-base-300",
-          @errors != [] && (@error_class || "border-error")
+          @class || "input w-full",
+          @errors != [] && (@error_class || "input-error")
         ]}
         {@rest}
       />

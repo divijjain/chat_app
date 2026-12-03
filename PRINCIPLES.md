@@ -779,17 +779,27 @@ sloppy: semantic HTML, declared attrs, correct change tracking.
   for the accent, `error` for failure, and the `radius-*` scale for corners. A
   raw palette value in a template — `text-zinc-500`, `bg-emerald-500` — is a
   bug: a design decision made at a call site where nobody will find it again.
+  `--color-primary` is set to the app's emerald in both themes, which is why a
+  stock `btn-primary` or `chat-bubble-primary` carries our accent and not
+  daisyUI's.
 - **No `dark:` at a call site.** The tokens carry both themes, so a `dark:`
   variant in a template means the colour was literal rather than semantic.
   There are zero `dark:` variants in `lib/chat_app_web`, and that is the test.
-- **daisyUI supplies tokens, not components.** `btn`, `card`, `alert`, `toast`,
-  `input` and `fieldset` are not used anywhere; our components own their markup.
-  This is a reversal of the earlier rule, which banned *mixing* daisyUI and
-  plain Tailwind on one element. That banned the collision rather than the
-  cause, and the generated components broke it on six elements anyway.
+- **daisyUI is the component vocabulary; look before hand-rolling.** It covers
+  more of this app than it first appears: `chat`/`chat-bubble` for messages,
+  `status` for the liveness dot, `list`/`list-row` for the roster, plus `btn`,
+  `input`, `alert`/`toast` and `card`. Write markup of our own only where
+  daisyUI has nothing — and when you do, build it from the same tokens.
+- **Plain Tailwind is for layout around a component, not for restyling one.**
+  `class="card min-h-0 flex-1"` is fine: `card` is the component, the rest is
+  where it sits. `class="btn px-7 text-sm"` is not — that is arguing with the
+  component's own rules, and one of the two will win unpredictably. This
+  replaces the earlier blanket ban on mixing the two on one element, which was
+  unworkable: every component needs layout utilities beside it.
 - **Variants are attrs, never class strings at the call site.**
   `<.button variant="primary">`, not `class="btn btn-primary"`. The attr is
   compile-time validated by `values:`; a class string is checked by nobody.
+  The daisyUI class belongs inside the component, where the attr maps onto it.
 - HEEx escapes interpolation by default, which is what makes user-submitted
   message bodies safe. Never reach for `raw/1` on user content.
 - **Every interactive control has an accessible name.** A placeholder is not a

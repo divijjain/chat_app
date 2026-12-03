@@ -218,3 +218,96 @@ dev database held a `divij` row from joining by hand, and the script's `Divij`
 matched it through the `lower(name)` index instead of inserting a second one.
 That is the case-insensitive uniqueness from commit 3 doing its job on the
 first input that was not a test.
+
+## 2026-12-03 — daisyUI's components, after arguing against them (post-plan)
+
+Commit 494f3f2 moved every call site onto the theme tokens and took daisyUI's
+component classes out. The tokens were the right half and they stay. The
+components half is reversed here, because the case against them was made
+without checking what daisyUI actually ships.
+
+It ships `chat`, `chat-bubble`, `chat-start`/`chat-end` and `chat-header`; a
+`status` dot; and `list`/`list-row`. Those are not generic furniture — they map
+one-to-one onto `message_bubble/1`, `status_dot/1` and `roster/1`, the three
+components this app had hand-written. Arguing that a component library brings
+"someone else's design decisions" is fair in general and was wrong here: the
+library had already made the decisions this app needed, and `--color-primary`
+being the app's emerald is what keeps `chat-bubble-primary` on-brand rather
+than stock.
+
+So the rule in §10 is now: look for a daisyUI component before writing one, and
+use plain Tailwind for layout *around* a component rather than to restyle one.
+That last clause matters — the original rule banned daisyUI and Tailwind on the
+same element at all, which is unworkable, since `class="card min-h-0 flex-1"`
+is exactly how a component gets placed.
+
+The conversion surfaced a bug that predates it. `message_bubble/1` carried
+`whitespace-pre-wrap`, and HEEx keeps the source newlines and indentation
+around `{@message.body}`, so every message rendered with a blank line above and
+below it — 88px of bubble for one 24px line. Invisible while the text sat on
+the page background; obvious the moment it had a bubble behind it. The
+interpolation now sits flush against its tags, held there by `phx-no-format`,
+because `mix format` otherwise expands it back and reintroduces the bug.
+
+What came out of the token commit survives untouched: no raw palette value and
+no `dark:` variant anywhere in `lib/chat_app_web`, and the two accessibility
+fixes — the composer's accessible name and `role="log"` on the message list.
+Checked in a browser in both themes rather than trusting the suite, which is
+how the whitespace bug was found at all.
+
+## 2026-12-03 — the two colocated hooks, and a scroll bug behind one (post-plan)
+
+Audited both hooks after the daisyUI conversion changed the DOM around them.
+`.ClearOnSent` is not redundant, which was worth establishing rather than
+assuming: with its `composer:sent` push disabled, the submitted text stays in
+the input, because LiveView deliberately will not overwrite the value of a
+focused field. The hook is the reason the composer empties at all.
+
+`.AutoScroll` had a real bug. `handle_info/2` pushed `scroll-to-latest` with no
+payload, so the hook applied one rule to every message: scroll only if you were
+already near the bottom. That is right for somebody else's message — being
+yanked away while reading history is worse than missing a line — and wrong for
+your own, where you just acted and expect to see the result. Scrolled up and
+sending left the sender's message in the DOM but off screen, and since the
+composer clears on send, it read as the message having vanished.
+
+The fix puts the decision where the information is. The server knows whose
+message it is, so the event now carries `own:`, and the hook branches on it
+rather than guessing from scroll position alone. Measured both ways in a
+browser: another person's message leaves `scrollTop` at 150, the sender's own
+takes it to the bottom.
+
+The scrolling itself stays invisible to `LiveViewTest`, but the contract that
+feeds it does not, and that is the half worth pinning: three tests now assert
+`scroll-to-latest` carries `own: true` for the sender, `own: false` for anybody
+else, and is not pushed at all for a rejected body. Checked by mutation —
+dropping the payload fails two of them.
+
+## 2026-12-03 — splitting the templates up (post-plan)
+
+`ChatLive.render/1` had grown to 112 lines, 25 of them inline JavaScript sitting
+fifty lines away from the elements the hooks bind to. Four components come out
+of it, and `render/1` is now 38 lines.
+
+Two of them are §10's rule as written — extract at the second use.
+`page_header/1` was hand-rolled identically in both LiveViews, and `leave_link/1`
+was duplicated down to the id and the class string. `page_header/1` takes a
+plain `subtitle` string for the lobby and a `:subtitle_block` slot for the room,
+which needs markup around the current user's name.
+
+The other two are a different justification and worth being honest about:
+`message_list/1` and `composer/1` each have exactly one caller, so §10's
+second-use rule does not reach them. They are extracted because a 112-line
+template is itself the problem, the same way a long function earns a private
+helper. What makes them worth it beyond line count is cohesion: each one now
+sits with the colocated hook that drives it. `.AutoScroll` is meaningless
+without `#messages-scroll` and `.ClearOnSent` is meaningless without the form,
+and previously you had to scroll past the whole template to connect them.
+
+Moving a colocated hook between modules re-keys it — the bundle now registers
+`ChatAppWeb.ChatComponents.AutoScroll` where it had `ChatLive.AutoScroll` — and
+nothing in the suite would notice if that broke, since both hooks are
+client-side. Checked in a browser: mount still scrolls to the bottom, the
+composer still clears, and a message sent while scrolled up still pulls the
+sender down to it. The scroll container's id moved from `message-scroll` to
+`messages-scroll`, derived from the list id so the two cannot drift apart.

@@ -46,7 +46,7 @@ defmodule ChatAppWeb.ChatLive do
     {:noreply,
      socket
      |> stream_insert(:messages, message, at: -1)
-     |> push_event("scroll-to-latest", %{})}
+     |> push_event("scroll-to-latest", %{own: message.user_id == socket.assigns.current_user.id})}
   end
 
   def handle_info({:presence, event}, socket) do
@@ -58,17 +58,11 @@ defmodule ChatAppWeb.ChatLive do
     ~H"""
     <Layouts.app flash={@flash}>
       <div class="flex flex-col gap-4">
-        <header class="flex items-center justify-between gap-4">
-          <div>
-            <h1 class="text-2xl font-semibold tracking-tight text-base-content">
-              The room
-            </h1>
-            <p class="text-sm text-base-content/60">
-              Here as <span class="font-medium">{@current_user.name}</span>
-            </p>
-          </div>
-
-          <nav class="flex items-center gap-4 text-sm">
+        <.page_header title="The room">
+          <:subtitle_block>
+            Here as <span class="font-medium">{@current_user.name}</span>
+          </:subtitle_block>
+          <:actions>
             <.link
               navigate={~p"/"}
               id="lobby-link"
@@ -76,62 +70,18 @@ defmodule ChatAppWeb.ChatLive do
             >
               Lobby
             </.link>
-            <.link
-              href={~p"/leave"}
-              method="delete"
-              id="leave-link"
-              class="text-base-content/60 underline decoration-dotted hover:text-base-content"
-            >
-              Leave
-            </.link>
-          </nav>
-        </header>
+            <.leave_link />
+          </:actions>
+        </.page_header>
 
         <div class="flex min-h-0 flex-1 gap-6">
-          <section class="flex min-h-0 min-w-0 flex-1 flex-col rounded-box border border-base-300">
-            <div
-              id="message-scroll"
-              phx-hook=".AutoScroll"
-              class="h-[60vh] overflow-y-auto overscroll-contain"
-            >
-              <div
-                id="messages"
-                phx-update="stream"
-                role="log"
-                aria-live="polite"
-                aria-label="Messages"
-                class="flex flex-col gap-4 p-4"
-              >
-                <div id="messages-empty" class="hidden text-sm text-base-content/60 only:block">
-                  Nothing said yet. Go first.
-                </div>
-                <div :for={{dom_id, message} <- @streams.messages} id={dom_id}>
-                  <.message_bubble
-                    message={message}
-                    own={message.user_id == @current_user.id}
-                  />
-                </div>
-              </div>
-            </div>
-
-            <.form
-              for={@form}
-              id="message-form"
-              phx-hook=".ClearOnSent"
-              phx-submit="send"
-              class="flex items-start gap-2 border-t border-base-300 p-3"
-            >
-              <div class="min-w-0 flex-1">
-                <.input
-                  field={@form[:body]}
-                  type="text"
-                  placeholder="Say something…"
-                  aria-label="Message"
-                  autocomplete="off"
-                />
-              </div>
-              <.button variant="primary" phx-disable-with="Sending…">Send</.button>
-            </.form>
+          <section class="card min-h-0 min-w-0 flex-1 border border-base-300 bg-base-100">
+            <.message_list
+              id="messages"
+              messages={@streams.messages}
+              current_user_id={@current_user.id}
+            />
+            <.composer form={@form} />
           </section>
 
           <aside class="hidden w-44 shrink-0 sm:block">
@@ -140,30 +90,6 @@ defmodule ChatAppWeb.ChatLive do
         </div>
       </div>
     </Layouts.app>
-
-    <script :type={Phoenix.LiveView.ColocatedHook} name=".ClearOnSent">
-      export default {
-        mounted() {
-          this.handleEvent("composer:sent", () => this.el.reset())
-        }
-      }
-    </script>
-
-    <script :type={Phoenix.LiveView.ColocatedHook} name=".AutoScroll">
-      export default {
-        mounted() {
-          this.toBottom()
-          this.handleEvent("scroll-to-latest", () => this.toBottomIfFollowing())
-        },
-        toBottom() {
-          this.el.scrollTop = this.el.scrollHeight
-        },
-        toBottomIfFollowing() {
-          const slack = this.el.scrollHeight - this.el.scrollTop - this.el.clientHeight
-          if (slack < 120) { this.toBottom() }
-        }
-      }
-    </script>
     """
   end
 end
