@@ -3,6 +3,13 @@
 A real-time group chat in Elixir, Phoenix LiveView and Postgres. Pick a name,
 join one shared room, see who is online as it happens.
 
+![Three users joining, chatting and leaving, side by side](docs/images/demo.gif)
+
+Three browsers, unedited: Divij, Alice and Carol join one at a time and each
+arrival turns green in the others' rosters; they talk, and each panel renders
+its own messages on the right; then Carol leaves and goes grey everywhere. No
+refreshes. ([full resolution](docs/images/demo.mp4))
+
 | The lobby | The room |
 |---|---|
 | ![The lobby: the join form and everyone who exists](docs/images/lobby.jpg) | ![The room: messages, the composer and the roster](docs/images/room.jpg) |
