@@ -16,13 +16,19 @@ defmodule ChatApp.Presence do
     otp_app: :chat_app,
     pubsub_server: ChatApp.PubSub
 
+  alias ChatApp.Accounts.Schema.User
+
   @topic "presence:lobby"
   @proxy_topic "presence:lobby:clients"
 
+  @type event :: {:join, pos_integer()} | {:leave, pos_integer()}
+
   @doc "Tracks the calling process as the given user. Guard the call with `connected?/1`."
+  @spec track_user(User.t()) :: {:ok, binary()} | {:error, term()}
   def track_user(user), do: track(self(), @topic, to_string(user.id), %{})
 
   @doc "The ids of every user holding at least one live connection."
+  @spec online_ids() :: MapSet.t(pos_integer())
   def online_ids do
     @topic
     |> list()
@@ -31,6 +37,7 @@ defmodule ChatApp.Presence do
   end
 
   @doc "Subscribes the calling process to join and leave notifications."
+  @spec subscribe() :: :ok | {:error, term()}
   def subscribe, do: Phoenix.PubSub.subscribe(ChatApp.PubSub, @proxy_topic)
 
   @impl true
@@ -48,6 +55,7 @@ defmodule ChatApp.Presence do
     {:ok, state}
   end
 
+  @spec notify(event()) :: :ok
   defp notify(payload) do
     Phoenix.PubSub.local_broadcast(ChatApp.PubSub, @proxy_topic, {:presence, payload})
   end

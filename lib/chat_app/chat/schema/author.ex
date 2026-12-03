@@ -11,4 +11,6 @@ defmodule ChatApp.Chat.Schema.Author do
   schema "users" do
     field :name, :string
   end
+
+  @type t :: %__MODULE__{id: pos_integer() | nil, name: String.t()}
 end

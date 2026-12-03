@@ -7,8 +7,10 @@ defmodule ChatApp.Accounts.Actions.FindOrCreateUser do
   """
 
   alias ChatApp.Accounts.Repository
+  alias ChatApp.Accounts.Schema.User
 
   @doc "Finds or creates a user by display name, re-fetching if a concurrent insert won the race."
+  @spec run(String.t()) :: {:ok, User.t()} | {:error, Ecto.Changeset.t(User.t())}
   def run(name) when is_binary(name) do
     name = String.trim(name)
 
@@ -27,7 +29,10 @@ defmodule ChatApp.Accounts.Actions.FindOrCreateUser do
 
   defp resolve_conflict(changeset, name) do
     if name_taken?(changeset) do
-      Repository.get_user_by_name(name)
+      case Repository.get_user_by_name(name) do
+        {:ok, user} -> {:ok, user}
+        {:error, :not_found} -> {:error, changeset}
+      end
     else
       {:error, changeset}
     end

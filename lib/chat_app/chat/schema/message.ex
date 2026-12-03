@@ -16,7 +16,17 @@ defmodule ChatApp.Chat.Schema.Message do
     timestamps(type: :utc_datetime_usec)
   end
 
+  @type t :: %__MODULE__{
+          id: pos_integer() | nil,
+          body: String.t() | nil,
+          user_id: pos_integer() | nil,
+          author: Author.t() | Ecto.Association.NotLoaded.t(),
+          inserted_at: DateTime.t() | nil,
+          updated_at: DateTime.t() | nil
+        }
+
   @doc "Casts and validates a message body. `user_id` is set programmatically, never cast."
+  @spec changeset(t(), map()) :: Ecto.Changeset.t(t())
   def changeset(message, attrs) do
     message
     |> cast(attrs, [:body])

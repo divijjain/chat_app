@@ -7,7 +7,10 @@ defmodule ChatApp.Presence.Roster do
   compose `Accounts` and `Presence` without a module that reaches into both.
   """
 
+  @type entry :: %{id: pos_integer(), name: String.t(), status: :online | :offline}
+
   @doc "Builds roster entries, online users first, then by name ignoring case."
+  @spec build([%{id: pos_integer(), name: String.t()}], MapSet.t(pos_integer())) :: [entry()]
   def build(users, %MapSet{} = online_user_ids) do
     users
     |> Enum.map(fn user ->

@@ -39,3 +39,6 @@ npm-debug.log
 # Editor and language server artifacts.
 /.elixir_ls/
 /.lexical/
+
+# Dialyzer's PLT cache.
+/priv/plts/

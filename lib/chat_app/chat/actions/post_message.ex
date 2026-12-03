@@ -7,8 +7,11 @@ defmodule ChatApp.Chat.Actions.PostMessage do
 
   alias ChatApp.Chat.Events
   alias ChatApp.Chat.Repository
+  alias ChatApp.Chat.Schema.Message
 
   @doc "Posts a message to the room. Nothing is broadcast unless the insert succeeded."
+  @spec run(pos_integer(), String.t()) ::
+          {:ok, Message.t()} | {:error, Ecto.Changeset.t(Message.t())}
   def run(user_id, body) do
     with {:ok, message} <- Repository.create_message(user_id, body) do
       message = Repository.with_author(message)
