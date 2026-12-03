@@ -68,3 +68,88 @@ because all 20 SELECTs complete before the first INSERT lands. The pre-check
 is a fast path for returning users, not a guard. Ecto's savepoints keep the
 conflicts from poisoning the sandbox transaction, which is why the test can
 stay `async: true`.
+
+## 2026-12-03 — the presence snippet in PRINCIPLES was wrong twice (commit 8)
+
+§5 was written before the tracker existed and got two things wrong that only
+show up at runtime. It tracked presence on `"chat:lobby"`, the same topic `Chat`
+publishes on. Reading `Phoenix.Presence.handle_diff/2` shows the `presence_diff`
+broadcast to the tracked topic is unconditional — implementing `handle_metas/4`
+adds a notification rather than replacing one — so sharing the topic would put a
+`%Phoenix.Socket.Broadcast{}` in the mailbox of every chat subscriber, crashing
+LiveViews with no clause for it. The tracker now runs on `"presence:lobby"`, and
+a test asserts chat subscribers stay clean; it fails if the topics ever merge.
+
+It also deleted an id on every leave. The diff reports one leave per connection,
+so closing one of two tabs would have marked somebody offline — the exact thing
+the multi-tab rule two paragraphs above it promises. `handle_metas/4`'s third
+argument is the post-merge presence map and Phoenix drops a key only once its
+last meta goes, so `Map.has_key?/2` is precisely the "last tab closed" test.
+
+Both fixes went back into §5 in their own commit. A snippet someone will copy is
+worse than no snippet when it is wrong.
+
+## 2026-12-03 — what assert_receive does and does not prove (commits 11, 13)
+
+The first version of the lobby's live-roster tests asserted immediately after
+the *test process* received the presence broadcast. That reads as synchronous
+and is not: PubSub delivers to subscribers one `send` at a time, so our copy
+arriving says nothing about the LiveView having received, let alone handled,
+its own. Thirty seeds passed either way — the adverse interleaving needs the
+tracker descheduled between two sends in one loop — which is exactly the kind
+of thing that stays green locally and flakes in CI.
+
+Replaced with a bounded `await_element/4`. That contradicted the absolute "no
+polling needed" rule §11 had just gained, so §11 was narrowed: `assert_receive`
+is sufficient when the asserting process is the subscriber, and not when a third
+process holds the state. Left unqualified, the rule would have aimed commit 13's
+two-session tests — the ones the brief actually cares about — straight at the
+interleaving most likely to flake.
+
+Commit 13 uses both styles in one test on purpose: `refute_receive` for the
+leave broadcast, `await_element` for the roster.
+
+## 2026-12-03 — a bug the suite could not see (commit 12)
+
+Took screenshots of `/chat` and found the composer still holding the text of the
+message just sent, while the test asserting it had been cleared passed. Both
+were right: the server re-rendered an empty value, and LiveView marks an input
+the user has edited as dirty and refuses to patch it until a native `reset`
+event clears the flag. The stale value was client state, and `LiveViewTest`
+asserts server-rendered HTML.
+
+Fixed with a `.ClearOnSent` colocated hook that resets the form when the send
+succeeds and never when it fails, so a rejected body stays there to be corrected.
+The test now asserts the pushed event in both directions rather than the markup
+alone, since the markup was never the thing that was wrong.
+
+The general lesson is recorded in the README's testing section: anything
+depending on client-side DOM behaviour is invisible to `LiveViewTest`, and the
+only reason this was caught is that somebody opened a browser.
+
+## 2026-12-03 — daisyUI stayed (commit 12)
+
+Commit 1's entry said daisyUI would come out "when the UI commits land and it
+actually matters". It did not. `core_components.ex` is generated against daisyUI
+throughout, and removing it means rewriting every generated component to satisfy
+a rule about not mixing vocabularies — disproportionate for a two-page app.
+
+What §10 actually forbids is mixing daisyUI and plain Tailwind *on the same
+element*, and that is honoured: the generated components keep their classes,
+everything written here is plain Tailwind, and the two never meet on one tag.
+Recording the reversal rather than quietly dropping the earlier promise.
+
+## 2026-12-03 — the cold-clone claim, finally verified (commit 14)
+
+Commit 1's entry flagged that `docker compose up` had never actually run, and
+the README was about to claim a cold clone works. Verified it properly: brought
+the compose file up under a throwaway project name on port 5433, so the
+already-occupied 5432 was left alone, and confirmed `postgres:16-alpine` starts
+and passes its healthcheck. Then created and migrated a fresh database in it and
+checked the result in `psql` — both tables, the `lower(name)` unique index and
+the compound `inserted_at, id` index all apply cleanly to an empty Postgres 16.
+Torn down afterwards, volume included.
+
+Also added `credo --strict` to the `precommit` alias. Both `PLAN.md` row 14 and
+§9 assume credo is clean at the end, and nothing was enforcing it per commit; it
+happened to pass throughout, which is luck rather than a process.
