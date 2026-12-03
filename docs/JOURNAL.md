@@ -190,3 +190,31 @@ between the forms and `SessionController`.
 `core_components.ex` went from 506 lines to 289. `precommit` is clean: no
 warnings, credo --strict quiet, 114 tests passing, and `mix assets.build`
 still produces both bundles.
+
+## 2026-12-03 — seeds, properly this time (post-plan)
+
+The entry above deleted `priv/repo/seeds.exs` as a file of comments with no
+seeds. That was true of the generated file and the wrong conclusion about the
+idea: a cold clone that comes up to an empty room shows nothing working, and
+the README promises `mix setup` is all it takes. So the file is back, with
+actual data — six people and a twelve-message conversation that walks through
+what the app does — and back in the `ecto.setup` alias.
+
+It seeds through `Accounts.find_or_create_user/1` and `Chat.post_message/2`
+rather than touching `Repo`, so a seeded row is built exactly as a real join
+and a real send build one. That also makes it re-runnable: names resolve to
+users that already exist, and the conversation only goes in when the room is
+empty, which is what `mix setup` on an existing database needs. Running it
+twice against the dev database confirmed both paths.
+
+Staying behind the contexts has one visible cost: all twelve messages share a
+timestamp, so the hover times in `message_bubble/1` read the same `%H:%M`.
+Spreading them needs an explicit `inserted_at`, which only a direct `Repo`
+write can set, and widening the public API for the benefit of a seed script is
+the speculative surface §0 rejects. Noted here rather than worked around.
+
+A seeded name resolving to a user who already exists is not hypothetical: the
+dev database held a `divij` row from joining by hand, and the script's `Divij`
+matched it through the `lower(name)` index instead of inserting a second one.
+That is the case-insensitive uniqueness from commit 3 doing its job on the
+first input that was not a test.
