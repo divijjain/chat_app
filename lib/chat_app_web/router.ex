@@ -23,8 +23,12 @@ defmodule ChatAppWeb.Router do
       live "/", LobbyLive
     end
 
+    # Predates rooms; kept so old links and screenshots still land somewhere
+    get "/chat", RoomController, :default
+
     live_session :joined, on_mount: {ChatAppWeb.UserSession, :require_joined} do
-      live "/chat", ChatLive
+      live "/rooms", RoomsLive
+      live "/rooms/:id", ChatLive
     end
   end
 

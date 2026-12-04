@@ -14,7 +14,10 @@ config :chat_app,
 # How long the room coalesces messages before one broadcast. The first message
 # after an idle window still goes out immediately, so this is the ceiling on
 # added latency under load, not a delay paid in a quiet room.
-config :chat_app, ChatApp.Chat.Fanout, window_ms: 150
+# `idle_ms` is how long a room with nothing said keeps its process and its cache
+# row. Stopping is safe — subscriptions live in PubSub, so a later post restarts
+# the room and still reaches everyone listening.
+config :chat_app, ChatApp.Chat.Fanout, window_ms: 150, idle_ms: 900_000
 
 # The derived read cache `mount` renders from. Disabled leaves every read going
 # to Postgres, which is what the test environment wants.

@@ -83,11 +83,12 @@ lib/chat_app/
   accounts/actions/find_or_create_user.ex   find-or-create + race recovery
 
   chat.ex                         public API — defdelegate only
-  chat/schema/{message,author}.ex Author is a read projection: id + name
+  chat/schema/{message,author,room}.ex  Author is a read projection: id + name
   chat/repository.ex              every Repo.* call for Chat
-  chat/cache.ex                   every :ets.* call for Chat — the last 50
-  chat/events.ex                  owns the topic string and payload shapes
-  chat/fanout.ex                  the one GenServer: batches, owns the ETS table
+  chat/cache.ex                   every :ets.* call for Chat — 50 per room
+  chat/cache/owner.ex             owns the ETS table, outlives every room
+  chat/events.ex                  owns the topic strings and payload shapes
+  chat/fanout.ex                  one GenServer per active room
   chat/actions/post_message.ex    insert -> attach author -> enqueue
   chat/actions/list_recent_messages.ex  the cache, falling back to Postgres
 
@@ -98,8 +99,10 @@ lib/chat_app_web/
   user_session.ex                 plug + on_mount — the only reader of identity
   roster_assigns.ex               roster plumbing shared by both pages
   controllers/session_controller.ex   POST /join, DELETE /leave
-  live/lobby_live.ex              "/"      everyone, their status, the join form
-  live/chat_live.ex               "/chat"  messages, composer, roster
+  controllers/room_controller.ex  GET /chat — redirects the pre-rooms URL
+  live/lobby_live.ex              "/"             everyone, status, join form
+  live/rooms_live.ex              "/rooms"        the index, with live counts
+  live/chat_live.ex               "/rooms/:id"    messages, composer, roster
   components/chat_components.ex   <.roster>, <.message_bubble>, <.status_dot>
 ```
 
@@ -111,34 +114,48 @@ written.
 ### OTP: how chat and presence talk
 
 Supervised: `Telemetry`, `Repo`, `Phoenix.PubSub`, `Presence` (tracker shards),
-`Chat.Fanout`, `Endpoint` — plus one LiveView process **per connection, not per
-user**. That gap is the whole presence design. The `Fanout` sits before the
-`Endpoint` on purpose: it warms its cache before the first client can connect.
+`Chat.Registry`, `Chat.Cache.Owner`, `Chat.RoomSupervisor`, `Endpoint` — plus one
+LiveView process **per connection, not per user**. That gap is the whole presence
+design.
+
+Rooms are not in that list because they are not static: one `Chat.Fanout` is
+started per *active* room under `Chat.RoomSupervisor` and stops itself once the
+room falls idle. `Cache.Owner` is static precisely because they are not — an ETS
+table dies with its creator, so the table has to outlive the rooms writing rows
+into it.
 
 ```
    Divij, tab 1     Divij, tab 2      Alice, tab 1
         │                │                 │
    ┌────┴─────┐    ┌─────┴────┐     ┌──────┴───┐
    │ ChatLive │    │ ChatLive │     │ ChatLive │    3 processes
+   │  room 7  │    │  room 7  │     │  room 7  │
    └────┬─────┘    └─────┬────┘     └──────┬───┘
         └────────────────┼─────────────────┘
                          │
                  Phoenix.PubSub bus
           ┌──────────────┴──────────────┐
-   "chat:lobby"                    Tracker CRDT
-   fan-out per CONNECTION          keyed per USER
+   "chat:room:7"                   Tracker CRDT
+   fan-out per CONNECTION          keyed per USER, per topic
    -> 3 deliveries                 -> Divij [meta, meta], Alice [meta]
                                    -> roster shows 2 dots
 ```
+
+Only room 7's subscribers are touched. That is what makes rooms the cheapest
+scaling lever in the app: every fan-out cost scales with subscribers on one
+topic, so splitting people across rooms divides the work without any of the
+ordering care that hash-sharding one topic would need.
 
 Chat and presence share nothing but the bus: different state, different topics,
 different delivery scope.
 
 | Topic | Published by | Delivery | Subscribed by |
 |---|---|---|---|
-| `chat:lobby` | `Chat.Fanout`, via `Chat.Events` | `broadcast` — cluster-wide, batched | ChatLive |
+| `chat:room:<id>` | that room's `Chat.Fanout`, via `Chat.Events` | `broadcast` — cluster-wide, batched | ChatLive |
 | `presence:lobby` | the tracker, automatically | cluster-wide | **nobody** |
 | `presence:lobby:clients` | `Presence.handle_metas/4` | `local_broadcast` — node-local | ChatLive + LobbyLive |
+| `presence:room:<id>` | the tracker, automatically | cluster-wide | **nobody** |
+| `presence:room:<id>:clients` | `Presence.handle_metas/4` | `local_broadcast` — node-local | ChatLive + RoomsLive |
 
 The middle row is why there are three topics and not two. Phoenix publishes
 `presence_diff` to the tracked topic whether or not you implement
@@ -150,21 +167,27 @@ locally; cluster-wide would deliver each join once per node.
 **Sending a message:**
 
 ```
-ChatLive --phx-submit--> Chat.post_message(current_user, body)
+ChatLive --phx-submit--> Chat.post_message(room_id, current_user, body)
                            ├─ Repository.create_message     (Postgres, 1 query)
                            ├─ Message.put_author            (in memory, no query)
+                           ├─ Fanout.ensure_started         (idempotent)
                            └─ Fanout.enqueue                (a cast — never blocks)
                                  │
-                    Chat.Fanout: idle? broadcast now, open a window.
-                    mid-window? buffer, and go out with the next flush.
+                 that room's Fanout: idle? broadcast now, open a window.
+                 mid-window? buffer, and go out with the next flush.
                                  │
-                           ├─ Cache.put      (ETS — what mount reads)
+                           ├─ Cache.put      (this room's ETS row)
                            └─ Events.broadcast_messages_created
                                  │
-              PubSub "chat:lobby" fan-out to every subscribed LiveView
+            PubSub "chat:room:<id>" fan-out to that room's subscribers
                                  │
                 handle_info({:messages_created, msgs}) -> stream_insert(at: -1)
 ```
+
+`ensure_started` is not optional: `enqueue/2` is a cast, and a cast to a room
+that is not running goes nowhere. `mount` calls it too, so the first person to
+*read* a quiet room warms its window rather than leaving every later mount to
+query.
 
 One broadcast per window rather than per message, so the sender pays a single
 `cast` instead of one `send/2` per person in the room.
@@ -176,8 +199,9 @@ broadcast fails loudly for the author instead of silently for everyone else.
 **Opening or closing a tab:**
 
 ```
-ChatLive mount --> Presence.track_user(self())    only the room tracks;
-                          │                       the lobby does not
+ChatLive mount --> Presence.track_room(room_id, user)   who is in this room
+              └--> Presence.track_user(user)             who is online at all
+                          │                       the lobby only reads
                    Tracker: {user_id => metas}, monitors the pid
                           │
                           └─> handle_metas/4 --> local_broadcast
@@ -209,14 +233,14 @@ and nine layers over two tables buys the opposite.
 **Actions only where something is coordinated.** One test decides: *does this
 need the result of one call to pick the next, or have a side effect beyond the
 write?* Yes → an action; no → a repository function plus a delegate. Three of the
-eight public functions qualify. `find_or_create_user/1` branches on a lookup,
+public functions qualify. `find_or_create_user/1` branches on a lookup,
 then on the insert failing the unique index when another connection claimed the
-name first — re-read, don't error. `post_message/2` must attach the author before
-announcing, and must announce nothing if the insert failed.
-`list_recent_messages/1` picks between two stores, reading Postgres only when the
+name first — re-read, don't error. `post_message/3` must attach the author and
+start the room before announcing, and must announce nothing if the insert failed.
+`list_recent_messages/2` picks between two stores, reading Postgres only when the
 cache misses. The rest are single queries. `Presence` has no actions at all.
 
-Side effects alone don't earn one: `subscribe/0` and the broadcast itself live
+Side effects alone don't earn one: `subscribe/1` and the broadcast itself live
 in `events.ex`, which owns the topic and knows *how* to publish; `fanout.ex`
 decides *when* to publish. The action decides neither — it sequences. An action
 is a sequencer, not a wrapper per CRUD verb.
@@ -232,13 +256,16 @@ against the generator's convention, because online/offline is in the
 requirements. A convention deviated from with a stated reason is fine; silently
 is not. (So don't run `mix phx.gen.presence` — conflicting second module.)
 
-**One GenServer, and it is not the room.** Messages are durable, so Postgres is
-the source of truth; liveness is ephemeral and node-local, so `Phoenix.Tracker` —
-a CRDT that monitors the pids it tracks — already handles it, cleanup on a dead
-tab included. Neither needs a process, and a `RoomServer` *holding* the room
-would be wrong at any scale.
+**One GenServer per room, and it is not the room.** Messages are durable, so
+Postgres is the source of truth; liveness is ephemeral and node-local, so
+`Phoenix.Tracker` — a CRDT that monitors the pids it tracks — already handles it,
+cleanup on a dead tab included. Neither needs a process, and a `RoomServer`
+*holding* a room would be wrong at any scale.
 
-`Chat.Fanout` exists for the one thing neither covers: fan-out cost.
+`Chat.Fanout` exists for the one thing neither covers: fan-out cost. There is one
+per *active* room, started on demand and stopped once the room falls idle, so a
+crash costs one room rather than the application, and an unvisited room costs
+nothing at all.
 `Phoenix.PubSub.broadcast/3` dispatches in the **calling** process, so
 broadcasting from the sender's own LiveView costs one `send/2` per subscriber,
 performed serially inside whichever client pressed Enter — and every subscriber

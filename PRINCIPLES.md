@@ -85,10 +85,12 @@ lib/chat_app/
   chat.ex                      # context — public API
   chat/
     schema/message.ex
+    schema/room.ex
     repository.ex
-    cache.ex                   # all :ets.* calls — the last N messages
-    events.ex                  # owns the PubSub topic + payload shapes
-    fanout.ex                  # the one GenServer: batches, owns the ETS table
+    cache.ex                   # all :ets.* calls — each room's last N messages
+    cache/owner.ex             # owns the ETS table, outlives every room
+    events.ex                  # owns the PubSub topics + payload shapes
+    fanout.ex                  # one GenServer per active room: batches, cache row
     actions/post_message.ex    # insert -> attach author -> enqueue
     actions/list_recent_messages.ex  # cache, falling back to Postgres
 
@@ -201,37 +203,50 @@ rots. One module per context owns the topic and the payload shapes.
 
 ```elixir
 defmodule ChatApp.Chat.Events do
-  @topic "chat:lobby"
+  def topic(room_id), do: "chat:room:#{room_id}"
 
-  def subscribe, do: Phoenix.PubSub.subscribe(ChatApp.PubSub, @topic)
+  def subscribe(room_id), do: Phoenix.PubSub.subscribe(ChatApp.PubSub, topic(room_id))
 
-  def broadcast_message_created(message) do
-    Phoenix.PubSub.broadcast(ChatApp.PubSub, @topic, {:message_created, message})
+  def broadcast_messages_created(room_id, messages) do
+    Phoenix.PubSub.broadcast(ChatApp.PubSub, topic(room_id), {:messages_created, messages})
   end
 end
 ```
 
 ```elixir
 # chat.ex
-defdelegate subscribe(), to: Events
+defdelegate subscribe(room_id), to: Events
 ```
 
-No LiveView ever writes `"chat:lobby"`. Changing the topic or the payload is a
+No LiveView ever builds a topic string. Changing the topic or the payload is a
 one-file change, and the set of events a context emits is readable in one screen.
+One topic *per room* does not weaken the rule — it is the same rule with the
+room as a parameter, and `topic/1` is still the only place the string is spelled.
+
+**A per-room topic is also an authorization boundary.** Subscribing is
+unconditional at the PubSub level, so whatever picks the room decides who can
+listen. That check belongs in the context — `Chat.get_room/1` — and never in a
+LiveView, which is why the room id is resolved before `subscribe/1` is called and
+a malformed id answers `:not_found` rather than raising.
 
 ### a context may also own a process and a non-Postgres store
 
 Two more kinds of module exist in `Chat`. Both generalise rules already here.
 
 ```
-process     ->  chat/fanout.ex    the context's one GenServer: timers,
-                                  serialisation, ETS ownership
-cache layer ->  chat/cache.ex     all :ets.* calls, query-free
+process     ->  chat/fanout.ex       one GenServer per active room: timers,
+                                     serialisation, lifecycle
+cache layer ->  chat/cache.ex        all :ets.* calls, query-free
+table owner ->  chat/cache/owner.ex  holds the ETS table and nothing else
 ```
 
 - **One module per store, not one module per database.** `repository.ex` is the
   only file that calls `Repo.*`; `cache.ex` is the only file that calls `:ets.*`.
   The rule was never about Postgres. It was about a store having one owner.
+- **A table outlives the processes that write to it.** An ETS table dies with its
+  creator, so once rooms come and go the table cannot belong to a room.
+  `Cache.Owner` exists for that one reason and does nothing else, which is what
+  keeps a room crash costing one row instead of every room's window.
 - **A process module holds callbacks, not logic.** Everything a `Fanout` callback
   *does* is a call into `Events`, `Cache` or `Repository`. Domain logic inside a
   GenServer callback is in the wrong file.
@@ -287,7 +302,7 @@ defmodule ChatApp.Chat do
       |> Message.changeset(%{user_id: user_id, body: body})
       |> Repo.insert()                                      # Repo call in context
 
-    Phoenix.PubSub.broadcast(ChatApp.PubSub, "chat:lobby", {:new, msg})  # raw topic
+    Phoenix.PubSub.broadcast(ChatApp.PubSub, "chat:room:1", {:new, msg})  # raw topic
     {:ok, msg}                                              # author not preloaded
   end
 end
@@ -443,35 +458,53 @@ defmodule ChatApp.Presence do
   use Phoenix.Presence, otp_app: :chat_app, pubsub_server: ChatApp.PubSub
 
   @topic "presence:lobby"
-  @proxy_topic "presence:lobby:clients"
 
   def track_user(user), do: track(self(), @topic, to_string(user.id), %{})
+  def room_topic(room_id), do: "presence:room:#{room_id}"
 
   def online_ids do
     @topic |> list() |> Map.keys() |> MapSet.new(&String.to_integer/1)
   end
 
-  def subscribe, do: Phoenix.PubSub.subscribe(ChatApp.PubSub, @proxy_topic)
+  def subscribe, do: Phoenix.PubSub.subscribe(ChatApp.PubSub, proxy(@topic))
 
   @impl true
   def init(_opts), do: {:ok, %{}}
 
   @impl true
-  def handle_metas(_topic, %{joins: joins, leaves: leaves}, presences, state) do
-    for {id, _meta} <- joins, do: notify({:join, String.to_integer(id)})
+  def handle_metas(topic, %{joins: joins, leaves: leaves}, presences, state) do
+    for {id, _meta} <- joins, do: notify(topic, {:join, String.to_integer(id)})
 
     for {id, _meta} <- leaves, not Map.has_key?(presences, id) do
-      notify({:leave, String.to_integer(id)})
+      notify(topic, {:leave, String.to_integer(id)})
     end
 
     {:ok, state}
   end
 
-  defp notify(payload) do
-    Phoenix.PubSub.local_broadcast(ChatApp.PubSub, @proxy_topic, {:presence, payload})
+  defp proxy(topic), do: topic <> ":clients"
+
+  defp notify(topic, payload) do
+    Phoenix.PubSub.local_broadcast(ChatApp.PubSub, proxy(topic), {:presence, payload})
   end
 end
 ```
+
+Deriving the proxy as `<topic>:clients` rather than naming it is what lets one
+`handle_metas/4` serve every topic once there are many — the global one the lobby
+reads and one per room.
+
+### two presence scopes, because they answer different questions
+The global topic answers "who is online" for the lobby. A room's topic answers
+"who is in this room", and carries the display name in the tracker meta — so a
+room roster is a CRDT read and costs **no query at all**, which removed one of
+the two queries each mount still made. A room LiveView tracks both: its room, so
+the roster beside the messages is the people actually there, and the global one,
+so the lobby can still show that person as online.
+
+That also changes what leaving looks like. The lobby lists everyone who exists
+and greys out whoever is offline; a room lists only who is present, so leaving
+removes the row rather than dimming it.
 
 Each LiveView then keeps only a `MapSet` of online ids:
 
@@ -518,23 +551,47 @@ A GenServer earns its place when state is **ephemeral, mutable, and needs a time
 or a serialisation point**: per-user rate limiting, typing indicators with a TTL,
 an in-memory cache of the last N messages for a hot room.
 
-`Chat.Fanout` is that last case plus one more — it is the room's **serialisation
+`Chat.Fanout` is that last case plus one more — it is a room's **serialisation
 point for fan-out** — and it is deliberately not a room:
 
-- **It holds no durable state.** Postgres does. Its ETS table is derived, and
-  re-warmed from `Repository.list_recent_messages/1` on every start.
+- **It holds no durable state.** Postgres does. Its cache row is derived, and
+  re-warmed from `Repository.list_recent_messages/2` on every start.
 - **Nothing reads through it.** `mount` reads the ETS table from its own process,
   so ten thousand connects do not queue behind one mailbox. There is no
   `GenServer.call` anywhere on the read path.
 - **It never touches the database on the hot path.** Its only `Repo` call is the
   one-off warm in `handle_continue/2`.
+- **It does not own the table it writes to.** `Cache.Owner` does, because a room
+  process is now mortal and a table dies with its creator.
+
+### one process per room, started on demand
+There is one `Fanout` per *active* room, registered in `Chat.Registry` and
+started under `Chat.RoomSupervisor` by `ensure_started/1` — which both posting
+and mounting call, because `enqueue/2` is a cast and a cast to a room that is not
+running goes nowhere.
+
+Rooms stop themselves after `idle_ms` with nothing said, and that is safe for a
+reason worth stating: **subscriptions belong to PubSub, not to the room process.**
+A client stays subscribed across an idle stop, so a later post restarts the room
+and still reaches everyone listening. Nothing can be posted while a room is down,
+which is why its window cannot go stale while it is gone.
+
+A clean stop drops the room's cache row and a crash keeps it. That asymmetry is
+deliberate: the idle path is the one that must bound memory to active rooms,
+whereas a crash should not cost every reader a query for something still correct.
+`child_spec/1` sets `restart: :transient` so the supervisor honours the
+difference instead of restarting a room that meant to go.
 
 ### on the single point of failure
 An earlier version of this section rejected a room process because it would "add a
 single point of failure and serialise every message through one mailbox for no
-gain". The exposure is real and worth stating plainly: if the `Fanout` dies
-mid-window, up to one window of messages are committed to Postgres but never
-broadcast, and every connected client misses them at once.
+gain". The exposure is real and worth stating plainly: if a `Fanout` dies
+mid-window, up to one window of that room's messages are committed to Postgres
+but never broadcast, and everyone in that room misses them at once.
+
+One process per room is what bounds the blast radius. A crash costs one room,
+not the application — which is the single biggest thing multi-room bought, and
+it was a side effect rather than the goal.
 
 Three things bound it:
 
@@ -555,11 +612,21 @@ and 10M render-and-diff cycles per second, degrading everyone — a certainty, n
 risk. The `Fanout` turns one dispatch per message into one per window.
 
 Be precise about the trade, though, because it is not free. Those 10M sends were
-spread across a thousand sender processes and could use every core; the `Fanout`'s
-are in one. It wins on the two things that matter — the per-delivery cost falls
-~4× (measured below) and the receiver-side overhead is amortised across a batch —
-and it loses parallelism on the dispatch loop itself. That is a good trade at this
-scale and a bad one eventually, which is why the ceiling below is a number.
+spread across a thousand sender processes and could use every core; one room's
+`Fanout` is one process. It wins on the two things that matter — the per-delivery
+cost falls ~4× (measured below) and the receiver-side overhead is amortised across
+a batch — and it loses parallelism on the dispatch loop itself. That is a good
+trade at this scale and a bad one eventually, which is why the ceiling below is a
+number.
+
+**Rooms are what make that ceiling recede.** Every figure below scales with
+subscribers on *one topic*, so splitting 10k people across a hundred rooms means
+a broadcast reaches a hundred processes rather than ten thousand, and the hundred
+rooms run on different cores without any of the cross-shard ordering care that
+hash sharding would need — each room only ever needs its own total order. What
+rooms divide is the *aggregate*, though, never the *maximum*: one room with 10k
+people in it has exactly the numbers below, which is why the per-room gauge still
+matters and why sharding is still the answer for a single hot room.
 
 It also *improves* ordering. Two senders broadcasting from their own processes
 race, so two subscribers can disagree about which message came first. One process
@@ -832,7 +899,7 @@ ordering ascending with a limit would have taken the *oldest* 50.
 ### indexes
 ```elixir
 create index(:messages, [:user_id])
-create index(:messages, [:inserted_at, :id])   # compound — the recent query
+create index(:messages, [:room_id, :inserted_at, :id])   # compound — the recent query
 create unique_index(:users, ["lower(name)"], name: :users_lower_name_index)
 ```
 
@@ -1008,7 +1075,7 @@ for control flow.
 | per-connection state | the LiveView process (already one per client) |
 | fan-out to many processes | `Phoenix.PubSub` |
 | who is connected | `Phoenix.Presence` / `Phoenix.Tracker` |
-| ephemeral mutable state with a timer | `GenServer` — `Chat.Fanout`, and only it |
+| ephemeral mutable state with a timer | `GenServer` — `Chat.Fanout`, one per room |
 | a derived read cache many processes read | ETS owned by that `GenServer` |
 | one-off async work | `Task` under a `Task.Supervisor` |
 
@@ -1173,8 +1240,8 @@ real-time behaviour — which is the whole point of this app.
 ### the test that proves the app works
 ```elixir
 test "a message sent by one client appears for another", %{conn: conn} do
-  {:ok, view_a, _} = conn |> join_as("alice") |> live(~p"/chat")
-  {:ok, view_b, _} = build_conn() |> join_as("bob") |> live(~p"/chat")
+  {:ok, view_a, _} = conn |> join_as("alice") |> live(~p"/rooms/#{room.id}")
+  {:ok, view_b, _} = build_conn() |> join_as("bob") |> live(~p"/rooms/#{room.id}")
 
   view_a
   |> form("#message-form", message: %{body: "hello from alice"})

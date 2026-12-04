@@ -1,10 +1,18 @@
 defmodule ChatApp.Chat.Fanout do
   @moduledoc """
-  The room's one process: it batches broadcasts and owns the message cache.
+  One process per active room: it batches that room's broadcasts and keeps its
+  cache row.
 
   The first arrival after an idle window goes out at once; arrivals during the
   cooldown that follows go out together when it closes. A fixed cooldown, never
   reset by an arrival, and a flushed batch is never empty.
+
+  Rooms are started on demand through `ensure_started/1` and stop themselves
+  after `idle_ms` with nothing said. Stopping is safe: subscriptions belong to
+  PubSub, not to this process, so a later post restarts the room and reaches
+  everyone still listening. A clean stop drops the room's cache row, which
+  bounds memory to active rooms; a crash keeps it, so a restart costs nobody a
+  query.
 
   Delivery is best-effort, as PubSub already was: `terminate/2` drains the buffer
   and a start re-broadcasts the last second of messages. Cache order uses the
@@ -25,38 +33,90 @@ defmodule ChatApp.Chat.Fanout do
   alias ChatApp.Chat.Repository
   alias ChatApp.Chat.Schema.Message
 
+  @registry ChatApp.Chat.Registry
+  @supervisor ChatApp.Chat.RoomSupervisor
+
   @cache_limit 50
   @recovery_window_ms 1_000
   @default_window_ms 150
+  @default_idle_ms 900_000
 
-  defstruct window_ms: @default_window_ms, cooling: nil, buffer: [], recent: [], table: nil
+  defstruct [
+    :room_id,
+    window_ms: @default_window_ms,
+    idle_ms: @default_idle_ms,
+    cooling: nil,
+    idle: nil,
+    buffer: [],
+    recent: [],
+    table: nil
+  ]
 
   @typep state :: %__MODULE__{
+           room_id: pos_integer(),
            window_ms: non_neg_integer(),
+           idle_ms: timeout(),
            cooling: reference() | nil,
+           idle: reference() | nil,
            buffer: [Message.t()],
            recent: [Message.t()],
            table: atom() | nil
          }
 
-  @doc "Hands a persisted message to the room's fan-out. Never blocks the caller."
-  @spec enqueue(Message.t()) :: :ok
-  def enqueue(%Message{} = message), do: enqueue(__MODULE__, message)
+  @doc "This room's registered name."
+  @spec via(pos_integer()) :: GenServer.name()
+  def via(room_id), do: {:via, Registry, {@registry, {:fanout, room_id}}}
 
-  @doc "As `enqueue/1`, against a named instance."
-  @spec enqueue(GenServer.server(), Message.t()) :: :ok
-  def enqueue(server, %Message{} = message), do: GenServer.cast(server, {:enqueue, message})
+  @doc "Starts the room if it is not running. Idempotent, and safe to race."
+  @spec ensure_started(pos_integer()) :: {:ok, pid()} | {:error, term()}
+  def ensure_started(room_id) do
+    case Registry.lookup(@registry, {:fanout, room_id}) do
+      [{pid, _}] ->
+        {:ok, pid}
+
+      [] ->
+        case DynamicSupervisor.start_child(@supervisor, {__MODULE__, room_id: room_id}) do
+          {:ok, pid} -> {:ok, pid}
+          {:error, {:already_started, pid}} -> {:ok, pid}
+          other -> other
+        end
+    end
+  end
+
+  @doc "Hands a persisted message to its room's fan-out. Never blocks the caller."
+  @spec enqueue(pos_integer(), Message.t()) :: :ok
+  def enqueue(room_id, %Message{} = message), do: cast(via(room_id), message)
+
+  @doc "As `enqueue/2`, against an already-resolved server."
+  @spec cast(GenServer.server(), Message.t()) :: :ok
+  def cast(server, %Message{} = message), do: GenServer.cast(server, {:enqueue, message})
+
+  @doc false
+  def child_spec(opts) do
+    %{
+      id: {__MODULE__, Keyword.fetch!(opts, :room_id)},
+      start: {__MODULE__, :start_link, [opts]},
+      restart: :transient
+    }
+  end
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) do
-    {name, opts} = Keyword.pop(opts, :name, __MODULE__)
+    {name, opts} = Keyword.pop_lazy(opts, :name, fn -> via(Keyword.fetch!(opts, :room_id)) end)
     GenServer.start_link(__MODULE__, opts, name: name)
   end
 
   @impl true
   def init(opts) do
     Process.flag(:trap_exit, true)
-    state = %__MODULE__{window_ms: window_ms(opts)}
+
+    state = %__MODULE__{
+      room_id: Keyword.fetch!(opts, :room_id),
+      window_ms: window_ms(opts),
+      idle_ms: idle_ms(opts)
+    }
+
+    state = %{state | idle: arm_idle(state)}
 
     case cache_table(opts) do
       nil -> {:ok, state}
@@ -66,10 +126,9 @@ defmodule ChatApp.Chat.Fanout do
 
   @impl true
   def handle_continue(:warm, state) do
-    recent = Repository.list_recent_messages(limit: @cache_limit)
-    Cache.new(state.table)
-    Cache.put(recent, state.table)
-    recover(recent)
+    recent = Repository.list_recent_messages(state.room_id, limit: @cache_limit)
+    Cache.put(state.room_id, recent, state.table)
+    recover(state.room_id, recent)
     {:noreply, %{state | recent: recent}}
   end
 
@@ -92,28 +151,35 @@ defmodule ChatApp.Chat.Fanout do
     {:noreply, flush(batch, %{state | buffer: [], cooling: arm(state.window_ms)})}
   end
 
-  @impl true
-  def terminate(_reason, %__MODULE__{buffer: []}), do: :ok
+  def handle_info(:idle, %__MODULE__{buffer: []} = state), do: {:stop, :normal, state}
+  def handle_info(:idle, state), do: {:noreply, %{state | idle: arm_idle(state)}}
 
-  def terminate(_reason, state) do
-    _state = flush(Enum.reverse(state.buffer), state)
+  @impl true
+  def terminate(reason, state) do
+    _state = drain(state)
+    if reason == :normal, do: Cache.delete(state.room_id, state.table)
     :ok
   end
+
+  @spec drain(state()) :: state()
+  defp drain(%__MODULE__{buffer: []} = state), do: state
+  defp drain(state), do: flush(Enum.reverse(state.buffer), state)
 
   @spec flush([Message.t()], state()) :: state()
   defp flush(messages, state) do
     recent = merge(state.recent, messages)
-    Cache.put(recent, state.table)
+    Cache.put(state.room_id, recent, state.table)
 
-    {duration, _} = :timer.tc(fn -> Events.broadcast_messages_created(messages) end)
+    {duration, _} =
+      :timer.tc(fn -> Events.broadcast_messages_created(state.room_id, messages) end)
 
     :telemetry.execute(
       [:chat_app, :chat, :fanout, :flush],
       %{batch_size: length(messages), duration: duration},
-      %{window_ms: state.window_ms}
+      %{room_id: state.room_id, window_ms: state.window_ms}
     )
 
-    %{state | recent: recent}
+    %{state | recent: recent, idle: arm_idle(state)}
   end
 
   @spec merge([Message.t()], [Message.t()]) :: [Message.t()]
@@ -129,13 +195,13 @@ defmodule ChatApp.Chat.Fanout do
     {DateTime.to_unix(message.inserted_at, :microsecond), message.id}
   end
 
-  @spec recover([Message.t()]) :: :ok
-  defp recover(recent) do
+  @spec recover(pos_integer(), [Message.t()]) :: :ok | {:error, term()}
+  defp recover(room_id, recent) do
     cutoff = DateTime.add(DateTime.utc_now(), -@recovery_window_ms, :millisecond)
 
     case Enum.filter(recent, &(DateTime.compare(&1.inserted_at, cutoff) == :gt)) do
       [] -> :ok
-      messages -> Events.broadcast_messages_created(messages)
+      messages -> Events.broadcast_messages_created(room_id, messages)
     end
   end
 
@@ -143,10 +209,25 @@ defmodule ChatApp.Chat.Fanout do
   defp arm(0), do: nil
   defp arm(window_ms), do: Process.send_after(self(), :window_closed, window_ms)
 
+  @spec arm_idle(state()) :: reference() | nil
+  defp arm_idle(%__MODULE__{idle_ms: :infinity}), do: nil
+
+  defp arm_idle(%__MODULE__{idle: previous, idle_ms: idle_ms}) do
+    if previous, do: Process.cancel_timer(previous)
+    Process.send_after(self(), :idle, idle_ms)
+  end
+
   @spec window_ms(keyword()) :: non_neg_integer()
   defp window_ms(opts) do
     Keyword.get_lazy(opts, :window_ms, fn ->
       Keyword.get(config(), :window_ms, @default_window_ms)
+    end)
+  end
+
+  @spec idle_ms(keyword()) :: timeout()
+  defp idle_ms(opts) do
+    Keyword.get_lazy(opts, :idle_ms, fn ->
+      Keyword.get(config(), :idle_ms, @default_idle_ms)
     end)
   end
 

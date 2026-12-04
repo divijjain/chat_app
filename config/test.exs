@@ -16,7 +16,10 @@ config :chat_app, ChatApp.Repo,
 # No cooldown, so every message is a leading edge and goes out on its own. The
 # batching itself is covered by `ChatApp.Chat.FanoutTest`, which starts its own
 # instances with an explicit window.
-config :chat_app, ChatApp.Chat.Fanout, window_ms: 0
+#
+# `idle_ms: :infinity` keeps a room alive for the length of a test: an idle stop
+# mid-test would drop the room out from under an assertion.
+config :chat_app, ChatApp.Chat.Fanout, window_ms: 0, idle_ms: :infinity
 
 # The supervised Fanout runs outside every test's Sandbox ownership, so warming
 # from Postgres there would raise. Off also means one global ETS table cannot

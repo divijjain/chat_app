@@ -63,11 +63,11 @@ defmodule ChatAppWeb.LobbyLive do
           </p>
           <div class="flex items-center gap-4">
             <.link
-              navigate={~p"/chat"}
+              navigate={~p"/rooms"}
               id="enter-room-link"
               class="text-sm font-medium text-primary hover:underline"
             >
-              Enter the room <span aria-hidden="true">&rarr;</span>
+              Browse rooms <span aria-hidden="true">&rarr;</span>
             </.link>
             <.leave_link />
           </div>

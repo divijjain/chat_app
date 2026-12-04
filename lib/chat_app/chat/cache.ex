@@ -1,19 +1,24 @@
 defmodule ChatApp.Chat.Cache do
   @moduledoc """
-  Every `:ets.*` call belonging to `ChatApp.Chat`: the room's last N messages.
+  Every `:ets.*` call belonging to `ChatApp.Chat`: each room's last N messages.
 
-  Read from any process; written only by `ChatApp.Chat.Fanout`, which owns the
-  table. One ETS row, replaced whole, so no reader sees a half-trimmed window.
+  One table, one row per room, keyed by room id — not a table per room, because
+  ETS tables are a VM-wide resource (`:ets.system_info(:ets_limit)`, 8192 here)
+  and a row costs nothing. Each row is replaced whole, so no reader sees a
+  half-trimmed window.
 
-  Cold, disabled and owner-is-dead all answer `:miss` — the caller reads Postgres
-  for each. A warm but empty room is `{:ok, []}`, not a miss. See `PRINCIPLES.md`
-  §2.
+  Read from any process; written only by that room's `ChatApp.Chat.Fanout`. The
+  table is owned by `ChatApp.Chat.Cache.Owner`, which outlives every room, so a
+  room crash costs its own row and nobody else's.
+
+  Cold, disabled and no-table-at-all all answer `:miss` — the caller reads
+  Postgres for each. A warm but empty room is `{:ok, []}`, not a miss. See
+  `PRINCIPLES.md` §2.
   """
 
   alias ChatApp.Chat.Schema.Message
 
   @default_table :chat_recent_messages
-  @key :recent
 
   @doc "The table name, overridable in config so a test can own its own."
   @spec table() :: atom()
@@ -23,44 +28,55 @@ defmodule ChatApp.Chat.Cache do
   @spec enabled?() :: boolean()
   def enabled?, do: Keyword.get(config(), :enabled, true)
 
-  @doc "Creates the table, owned by the calling process. Only `Fanout` calls this."
+  @doc "Creates the table. Only `Cache.Owner` calls this."
   @spec new(atom()) :: atom()
   def new(table) do
     :ets.new(table, [:set, :public, :named_table, read_concurrency: true])
   end
 
-  @doc "Replaces the whole window in one atomic write. Only `Fanout` calls this."
-  @spec put([Message.t()], atom()) :: :ok
-  def put(messages, table) do
+  @doc "Replaces one room's whole window atomically. Only its `Fanout` calls this."
+  @spec put(pos_integer(), [Message.t()], atom()) :: :ok
+  def put(room_id, messages, table) do
     case :ets.whereis(table) do
-      :undefined -> :ok
-      _tid -> insert(table, messages)
+      :undefined ->
+        :ok
+
+      _tid ->
+        true = :ets.insert(table, {room_id, messages})
+        :ok
     end
   end
 
-  @doc "The cached window oldest-first, or `:miss` when this node has no warm cache."
-  @spec recent() :: {:ok, [Message.t()]} | :miss
-  def recent, do: recent(table())
+  @doc "Forgets one room's window, so a cold read falls back to Postgres."
+  @spec delete(pos_integer(), atom()) :: :ok
+  def delete(room_id, table) do
+    case :ets.whereis(table) do
+      :undefined ->
+        :ok
 
-  @doc "As `recent/0`, against a named table."
-  @spec recent(atom()) :: {:ok, [Message.t()]} | :miss
-  def recent(table) do
+      _tid ->
+        true = :ets.delete(table, room_id)
+        :ok
+    end
+  end
+
+  @doc "A room's cached window oldest-first, or `:miss` when it has no warm one."
+  @spec recent(pos_integer()) :: {:ok, [Message.t()]} | :miss
+  def recent(room_id), do: recent(room_id, table())
+
+  @doc "As `recent/1`, against a named table."
+  @spec recent(pos_integer(), atom()) :: {:ok, [Message.t()]} | :miss
+  def recent(room_id, table) do
     case :ets.whereis(table) do
       :undefined -> :miss
-      _tid -> lookup(table)
+      _tid -> lookup(table, room_id)
     end
   end
 
-  @spec insert(atom(), [Message.t()]) :: :ok
-  defp insert(table, messages) do
-    true = :ets.insert(table, {@key, messages})
-    :ok
-  end
-
-  @spec lookup(atom()) :: {:ok, [Message.t()]} | :miss
-  defp lookup(table) do
-    case :ets.lookup(table, @key) do
-      [{@key, messages}] -> {:ok, messages}
+  @spec lookup(atom(), pos_integer()) :: {:ok, [Message.t()]} | :miss
+  defp lookup(table, room_id) do
+    case :ets.lookup(table, room_id) do
+      [{^room_id, messages}] -> {:ok, messages}
       [] -> :miss
     end
   end

@@ -13,8 +13,10 @@ defmodule ChatApp.Application do
       {DNSCluster, query: Application.get_env(:chat_app, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: ChatApp.PubSub},
       ChatApp.Presence,
-      # Before the endpoint, so its cache is warm before a client can connect
-      ChatApp.Chat.Fanout,
+      {Registry, keys: :unique, name: ChatApp.Chat.Registry},
+      # Owns the cache table, so it outlives every room that writes a row to it
+      ChatApp.Chat.Cache.Owner,
+      {DynamicSupervisor, name: ChatApp.Chat.RoomSupervisor},
       # Start to serve requests, typically the last entry
       ChatAppWeb.Endpoint
     ]

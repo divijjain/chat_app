@@ -34,6 +34,24 @@ defmodule ChatAppWeb.LiveTestHelpers do
     pid
   end
 
+  @doc "Tracks a user as present in one room, from a process of its own."
+  def open_room_tab(room_id, user) do
+    test = self()
+
+    pid =
+      spawn(fn ->
+        {:ok, _ref} = Presence.track_room(room_id, user)
+        send(test, {:tracked, self()})
+
+        receive do
+          :close -> :ok
+        end
+      end)
+
+    assert_receive {:tracked, ^pid}
+    pid
+  end
+
   @doc "Closes a tab and waits for the process to be gone before returning."
   def close_tab(pid) do
     ref = Process.monitor(pid)
@@ -61,6 +79,20 @@ defmodule ChatAppWeb.LiveTestHelpers do
     else
       Process.sleep(5)
       await_element(view, selector, text, tries - 1)
+    end
+  end
+
+  @doc "Asserts an element goes away, retrying while the view catches up."
+  def await_no_element(view, selector, tries \\ 50)
+
+  def await_no_element(view, selector, 0), do: refute(has_element?(view, selector))
+
+  def await_no_element(view, selector, tries) do
+    if has_element?(view, selector) do
+      Process.sleep(5)
+      await_no_element(view, selector, tries - 1)
+    else
+      refute has_element?(view, selector)
     end
   end
 

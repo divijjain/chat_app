@@ -14,6 +14,7 @@ defmodule ChatApp.Chat.LoadTest do
   use ChatAppWeb.ConnCase, async: false
 
   import ChatApp.AccountsFixtures
+  import ChatApp.ChatFixtures
   import ChatAppWeb.LiveTestHelpers
   import Phoenix.LiveViewTest
 
@@ -38,15 +39,22 @@ defmodule ChatApp.Chat.LoadTest do
     cache_config = Application.get_env(:chat_app, Cache)
     table = :"load_cache_#{System.unique_integer([:positive])}"
 
-    Application.put_env(:chat_app, Fanout, window_ms: @window_ms)
+    Application.put_env(:chat_app, Fanout, window_ms: @window_ms, idle_ms: :infinity)
     Application.put_env(:chat_app, Cache, table: table, enabled: true)
 
-    restart_fanout()
+    # The owner is a static child, so restarting it is what creates this run's
+    # table. The room is dynamic, so it is started per test instead.
+    restart_cache_owner()
+
+    room = room_fixture(name: "load-#{System.unique_integer([:positive])}")
+    {:ok, fanout} = Chat.ensure_room_started(room.id)
+    _ = :sys.get_state(fanout)
 
     on_exit(fn ->
+      stop_room(fanout)
       Application.put_env(:chat_app, Fanout, fanout_config)
       Application.put_env(:chat_app, Cache, cache_config)
-      restart_fanout()
+      restart_cache_owner()
     end)
 
     :telemetry_test.attach_event_handlers(self(), [
@@ -54,15 +62,15 @@ defmodule ChatApp.Chat.LoadTest do
       [:chat_app, :repo, :query]
     ])
 
-    {:ok, bot: user_fixture(name: "load-bot"), table: table}
+    {:ok, bot: user_fixture(name: "load-bot"), table: table, room: room, fanout: fanout}
   end
 
   describe "fan-out" do
-    test "every subscriber receives every message, in order, in few broadcasts", %{bot: bot} do
-      subscribers = start_subscribers(@subscribers)
+    test "every subscriber receives every message, in order, in few broadcasts", ctx do
+      subscribers = start_subscribers(ctx.room.id, @subscribers)
 
       started = System.monotonic_time(:millisecond)
-      for i <- 1..@messages, do: {:ok, _} = Chat.post_message(bot, "load #{i}")
+      for i <- 1..@messages, do: {:ok, _} = say(ctx, "load #{i}")
       posted = System.monotonic_time(:millisecond) - started
 
       reports = collect_reports(subscribers)
@@ -85,9 +93,9 @@ defmodule ChatApp.Chat.LoadTest do
              "batching did not engage: #{broadcasts} broadcasts for #{@messages} messages"
     end
 
-    test "a batched delivery costs less than a single one", %{bot: bot} do
-      subscribers = start_subscribers(@subscribers)
-      {:ok, message} = Chat.post_message(bot, "cost probe")
+    test "a batched delivery costs less than a single one", ctx do
+      subscribers = start_subscribers(ctx.room.id, @subscribers)
+      {:ok, message} = say(ctx, "cost probe")
 
       # What flush/2 does, timed directly: the same broadcast at two batch sizes.
       # Batching cannot reduce bytes copied, so the gain is per-send overhead
@@ -95,11 +103,13 @@ defmodule ChatApp.Chat.LoadTest do
       per_delivery =
         for batch_size <- [1, 150], into: %{} do
           batch = for i <- 1..batch_size, do: %{message | id: message.id + i}
-          Events.broadcast_messages_created(batch)
+          Events.broadcast_messages_created(ctx.room.id, batch)
 
           median =
             for _ <- 1..5 do
-              {us, :ok} = :timer.tc(fn -> Events.broadcast_messages_created(batch) end)
+              {us, :ok} =
+                :timer.tc(fn -> Events.broadcast_messages_created(ctx.room.id, batch) end)
+
               us
             end
             |> Enum.sort()
@@ -123,19 +133,19 @@ defmodule ChatApp.Chat.LoadTest do
       assert batched < single, "batching did not amortise per-send overhead"
     end
 
-    test "accepting messages is far cheaper than broadcasting them", %{bot: bot} do
-      start_subscribers(@subscribers)
+    test "accepting messages is far cheaper than broadcasting them", ctx do
+      start_subscribers(ctx.room.id, @subscribers)
 
       # The objection this answers: one process both accepts and broadcasts, so
       # a flush blocks ingress. It costs nothing because a cast is a list
       # prepend and a flush is milliseconds — the mailbox absorbs the wait.
       {accepting, :ok} =
         :timer.tc(fn ->
-          for i <- 1..@messages, do: {:ok, _} = Chat.post_message(bot, "ingress #{i}")
+          for i <- 1..@messages, do: {:ok, _} = say(ctx, "ingress #{i}")
           :ok
         end)
 
-      assert eventually(fn -> queue_len() == 0 end), "the queue never drained"
+      assert eventually(fn -> queue_len(ctx.room.id) == 0 end), "the queue never drained"
       # let the last window close, so its flush is counted too
       Process.sleep(@window_ms * 4)
       flushes = flush_measurements()
@@ -153,13 +163,13 @@ defmodule ChatApp.Chat.LoadTest do
       assert broadcasting > 0
     end
 
-    test "the fan-out process does not fall behind", %{bot: bot} do
-      start_subscribers(@subscribers)
+    test "the fan-out process does not fall behind", ctx do
+      start_subscribers(ctx.room.id, @subscribers)
 
       peak =
         Enum.reduce(1..@messages, 0, fn i, peak ->
-          {:ok, _} = Chat.post_message(bot, "backlog #{i}")
-          max(peak, queue_len())
+          {:ok, _} = say(ctx, "backlog #{i}")
+          max(peak, queue_len(ctx.room.id))
         end)
 
       report("peak Fanout message_queue_len across #{@messages} posts: #{peak}")
@@ -167,14 +177,14 @@ defmodule ChatApp.Chat.LoadTest do
       # It is a cast, so a backlog is expected; it must drain, not grow without
       # bound. One window's worth of posts is a generous ceiling.
       assert peak < @messages
-      assert eventually(fn -> queue_len() == 0 end), "the queue never drained"
+      assert eventually(fn -> queue_len(ctx.room.id) == 0 end), "the queue never drained"
     end
   end
 
   describe "the mount storm" do
-    test "mounting many clients issues no message queries", %{bot: bot, table: table} do
-      for i <- 1..20, do: {:ok, _} = Chat.post_message(bot, "backlog #{i}")
-      assert eventually(fn -> match?({:ok, [_ | _]}, Cache.recent(table)) end)
+    test "mounting many clients issues no message queries", ctx do
+      for i <- 1..20, do: {:ok, _} = say(ctx, "backlog #{i}")
+      assert eventually(fn -> match?({:ok, [_ | _]}, Cache.recent(ctx.room.id, ctx.table)) end)
 
       drain_telemetry()
 
@@ -182,7 +192,7 @@ defmodule ChatApp.Chat.LoadTest do
 
       views =
         for user <- clients do
-          {:ok, view, _html} = user |> session_for() |> live(~p"/chat")
+          {:ok, view, _html} = user |> session_for() |> live(~p"/rooms/#{ctx.room.id}")
           view
         end
 
@@ -199,26 +209,29 @@ defmodule ChatApp.Chat.LoadTest do
       assert Map.get(by_source, "users", 0) >= @mount_storm
     end
 
-    test "a cold cache falls back to Postgres rather than rendering an empty room", %{bot: bot} do
-      {:ok, _} = Chat.post_message(bot, "written before the cache died")
+    test "a cold cache falls back to Postgres rather than rendering an empty room", ctx do
+      {:ok, _} = say(ctx, "written before the cache died")
       user = user_fixture(name: "late-arrival")
 
-      stop_fanout()
+      # Drop the row rather than the process: a supervisor shutdown exits with
+      # :shutdown and deliberately keeps the window, since nothing can be
+      # posted while the room is down. What this covers is the window being
+      # gone for any reason at all - a lost owner, a room that never warmed.
+      :ok = Cache.delete(ctx.room.id, ctx.table)
+      assert Cache.recent(ctx.room.id, ctx.table) == :miss
 
-      assert Cache.recent() == :miss
-
-      {:ok, view, _html} = user |> session_for() |> live(~p"/chat")
+      {:ok, view, _html} = user |> session_for() |> live(~p"/rooms/#{ctx.room.id}")
 
       assert has_element?(view, "#messages", "written before the cache died")
     end
   end
 
   describe "the full path" do
-    test "a burst reaches real LiveViews in order, with the stream capped", %{bot: bot} do
+    test "a burst reaches real LiveViews in order, with the stream capped", ctx do
       user = user_fixture(name: "watcher")
-      {:ok, view, _html} = user |> session_for() |> live(~p"/chat")
+      {:ok, view, _html} = user |> session_for() |> live(~p"/rooms/#{ctx.room.id}")
 
-      for i <- 1..@messages, do: {:ok, _} = Chat.post_message(bot, "burst #{i}")
+      for i <- 1..@messages, do: {:ok, _} = say(ctx, "burst #{i}")
 
       assert eventually(fn -> has_element?(view, "#messages", "burst #{@messages}") end),
              "the last message of the burst never arrived"
@@ -236,13 +249,15 @@ defmodule ChatApp.Chat.LoadTest do
     end
   end
 
-  defp start_subscribers(count) do
+  defp say(ctx, body), do: Chat.post_message(ctx.room.id, ctx.bot, body)
+
+  defp start_subscribers(room_id, count) do
     test = self()
 
     pids =
       for _ <- 1..count do
         spawn_link(fn ->
-          :ok = Chat.subscribe()
+          :ok = Chat.subscribe(room_id)
           send(test, {:subscribed, self()})
           tally(0, 0, true)
         end)
@@ -317,8 +332,8 @@ defmodule ChatApp.Chat.LoadTest do
     |> Enum.count()
   end
 
-  defp queue_len do
-    case Process.whereis(Fanout) do
+  defp queue_len(room_id) do
+    case GenServer.whereis(Fanout.via(room_id)) do
       nil -> 0
       pid -> pid |> Process.info(:message_queue_len) |> elem(1)
     end
@@ -338,15 +353,18 @@ defmodule ChatApp.Chat.LoadTest do
 
   # terminate/restart through the supervisor rather than killing the process, so
   # repeated setups do not burn ChatApp.Supervisor's restart intensity
-  defp restart_fanout do
-    stop_fanout()
-    {:ok, _pid} = Supervisor.restart_child(ChatApp.Supervisor, Fanout)
-    _ = :sys.get_state(Fanout)
+  defp restart_cache_owner do
+    :ok = Supervisor.terminate_child(ChatApp.Supervisor, Cache.Owner)
+    {:ok, _pid} = Supervisor.restart_child(ChatApp.Supervisor, Cache.Owner)
     :ok
   end
 
-  defp stop_fanout do
-    :ok = Supervisor.terminate_child(ChatApp.Supervisor, Fanout)
+  defp stop_room(pid) do
+    if Process.alive?(pid) do
+      :ok = DynamicSupervisor.terminate_child(ChatApp.Chat.RoomSupervisor, pid)
+    end
+
+    :ok
   end
 
   defp report(text), do: IO.puts("\n  " <> String.replace(text, "\n", "\n  "))
