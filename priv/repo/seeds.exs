@@ -35,7 +35,7 @@ conversation = [
 case Chat.list_recent_messages() do
   [] ->
     Enum.each(conversation, fn {name, body} ->
-      {:ok, _message} = Chat.post_message(Map.fetch!(users, name).id, body)
+      {:ok, _message} = Chat.post_message(Map.fetch!(users, name), body)
     end)
 
     IO.puts("Seeded #{map_size(users)} people and #{length(conversation)} messages.")
