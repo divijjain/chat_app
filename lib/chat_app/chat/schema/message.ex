@@ -35,4 +35,10 @@ defmodule ChatApp.Chat.Schema.Message do
     |> validate_length(:body, min: 1, max: 2000)
     |> foreign_key_constraint(:user_id)
   end
+
+  @doc "Attaches an in-memory author, standing in for a preload the caller already has."
+  @spec put_author(t(), %{id: pos_integer(), name: String.t()}) :: t()
+  def put_author(%__MODULE__{} = message, author) do
+    %{message | author: Author.new(author)}
+  end
 end

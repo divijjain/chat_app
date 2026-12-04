@@ -13,6 +13,8 @@ defmodule ChatApp.Application do
       {DNSCluster, query: Application.get_env(:chat_app, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: ChatApp.PubSub},
       ChatApp.Presence,
+      # Before the endpoint, so its cache is warm before a client can connect
+      ChatApp.Chat.Fanout,
       # Start to serve requests, typically the last entry
       ChatAppWeb.Endpoint
     ]

@@ -6,20 +6,23 @@ defmodule ChatApp.Chat do
   `Schema.Author` are private to this directory.
   """
 
-  alias ChatApp.Chat.Actions.PostMessage
+  alias ChatApp.Chat.Actions.{ListRecentMessages, PostMessage}
   alias ChatApp.Chat.Events
   alias ChatApp.Chat.Repository
   alias ChatApp.Chat.Schema.Message
 
   @spec list_recent_messages(keyword()) :: [Message.t()]
-  defdelegate list_recent_messages(opts \\ []), to: Repository
+  defdelegate list_recent_messages(opts \\ []), to: ListRecentMessages, as: :run
 
   @spec change_message(map()) :: Ecto.Changeset.t(Message.t())
   defdelegate change_message(attrs \\ %{}), to: Repository
 
-  @spec post_message(pos_integer(), String.t()) ::
+  @typedoc "Anything carrying the two author fields — a `User` struct is one."
+  @type author :: %{id: pos_integer(), name: String.t()}
+
+  @spec post_message(author(), String.t()) ::
           {:ok, Message.t()} | {:error, Ecto.Changeset.t(Message.t())}
-  defdelegate post_message(user_id, body), to: PostMessage, as: :run
+  defdelegate post_message(author, body), to: PostMessage, as: :run
 
   @spec subscribe() :: :ok | {:error, term()}
   defdelegate subscribe(), to: Events

@@ -7,7 +7,13 @@ defmodule ChatApp.Chat.Events do
 
   Published:
 
-      {:message_created, %Message{author: %Author{}}}
+      {:messages_created, [%Message{author: %Author{}}]}
+
+  Always a list — a batch of one when the room is quiet. `ChatApp.Chat.Fanout`
+  decides the size and when a batch goes out; this module only knows how.
+
+  `broadcast`, not the `local_broadcast` `Presence` uses: a message lives on one
+  node, so node-local delivery would drop it for every other node.
   """
 
   alias ChatApp.Chat.Schema.Message
@@ -18,9 +24,9 @@ defmodule ChatApp.Chat.Events do
   @spec subscribe() :: :ok | {:error, term()}
   def subscribe, do: Phoenix.PubSub.subscribe(ChatApp.PubSub, @topic)
 
-  @doc "Publishes a created message, author already loaded, to every node."
-  @spec broadcast_message_created(Message.t()) :: :ok | {:error, term()}
-  def broadcast_message_created(message) do
-    Phoenix.PubSub.broadcast(ChatApp.PubSub, @topic, {:message_created, message})
+  @doc "Publishes a batch of created messages, authors attached, to every node."
+  @spec broadcast_messages_created([Message.t()]) :: :ok | {:error, term()}
+  def broadcast_messages_created(messages) do
+    Phoenix.PubSub.broadcast(ChatApp.PubSub, @topic, {:messages_created, messages})
   end
 end

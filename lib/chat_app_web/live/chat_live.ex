@@ -4,6 +4,11 @@ defmodule ChatAppWeb.ChatLive do
 
   Reached only with a session, through `UserSession`'s `:require_joined` hook,
   and the only page that tracks presence — being in the lobby is not being here.
+
+  `mount` subscribes *before* reading the backlog: that way a message can only
+  arrive twice, never be missed, and a duplicate is free because streams are
+  keyed by DOM id. Messages arrive in batches, so the scroll hook is told once
+  per batch whether any of it was yours.
   """
 
   use ChatAppWeb, :live_view
@@ -11,6 +16,8 @@ defmodule ChatAppWeb.ChatLive do
   alias ChatApp.Chat
   alias ChatApp.Presence
   alias ChatAppWeb.RosterAssigns
+
+  @stream_limit -200
 
   @impl true
   def mount(_params, _session, socket) do
@@ -25,12 +32,12 @@ defmodule ChatAppWeb.ChatLive do
      |> assign(page_title: "The room")
      |> assign(form: to_form(Chat.change_message()))
      |> RosterAssigns.assign_roster()
-     |> stream(:messages, Chat.list_recent_messages())}
+     |> stream(:messages, Chat.list_recent_messages(), at: -1, limit: @stream_limit)}
   end
 
   @impl true
   def handle_event("send", %{"message" => %{"body" => body}}, socket) do
-    case Chat.post_message(socket.assigns.current_user.id, body) do
+    case Chat.post_message(socket.assigns.current_user, body) do
       {:ok, _message} ->
         {:noreply,
          socket
@@ -43,15 +50,23 @@ defmodule ChatAppWeb.ChatLive do
   end
 
   @impl true
-  def handle_info({:message_created, message}, socket) do
+  def handle_info({:messages_created, messages}, socket) do
+    own? = Enum.any?(messages, &(&1.user_id == socket.assigns.current_user.id))
+
     {:noreply,
      socket
-     |> stream_insert(:messages, message, at: -1)
-     |> push_event("scroll-to-latest", %{own: message.user_id == socket.assigns.current_user.id})}
+     |> insert_messages(messages)
+     |> push_event("scroll-to-latest", %{own: own?})}
   end
 
   def handle_info({:presence, event}, socket) do
     {:noreply, RosterAssigns.apply_presence(socket, event)}
+  end
+
+  defp insert_messages(socket, messages) do
+    Enum.reduce(messages, socket, fn message, acc ->
+      stream_insert(acc, :messages, message, at: -1, limit: @stream_limit)
+    end)
   end
 
   @impl true

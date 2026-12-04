@@ -75,6 +75,20 @@ defmodule ChatAppWeb.Telemetry do
           "The time the connection spent waiting before being checked out for the query"
       ),
 
+      # Chat Metrics
+      summary("chat_app.chat.fanout.flush.batch_size",
+        description: "Messages per broadcast — 1.0 in a quiet room, higher only under load"
+      ),
+      counter("chat_app.chat.fanout.flush.batch_size",
+        description: "Broadcasts, which batching holds to one per window however busy the room"
+      ),
+      summary("chat_app.chat.fanout.flush.duration",
+        unit: {:microsecond, :millisecond},
+        description:
+          "Time to reach every subscriber. Approaching the window means one process " <>
+            "can no longer carry the room — shard the topic, do not widen the window"
+      ),
+
       # VM Metrics
       summary("vm.memory.total", unit: {:byte, :kilobyte}),
       summary("vm.total_run_queue_lengths.total"),

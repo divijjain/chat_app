@@ -119,7 +119,7 @@ defmodule ChatApp.ChatTest do
     test "persists the message" do
       user = user_fixture()
 
-      assert {:ok, message} = Chat.post_message(user.id, "hello")
+      assert {:ok, message} = Chat.post_message(user, "hello")
       assert message.body == "hello"
       assert Enum.map(Chat.list_recent_messages(), & &1.id) == [message.id]
     end
@@ -128,22 +128,43 @@ defmodule ChatApp.ChatTest do
       user = user_fixture(name: "Divij")
       :ok = Chat.subscribe()
 
-      {:ok, message} = Chat.post_message(user.id, "broadcast to self")
+      {:ok, message} = Chat.post_message(user, "broadcast to self")
 
-      assert_receive {:message_created, broadcast}
+      assert_receive {:messages_created, [broadcast]}
       assert broadcast.id == message.id
       assert broadcast.body == "broadcast to self"
     end
 
-    test "broadcasts with the author already loaded" do
+    test "broadcasts with the author already attached" do
       user = user_fixture(name: "Divij")
       :ok = Chat.subscribe()
 
-      {:ok, _message} = Chat.post_message(user.id, "author preloaded")
+      {:ok, _message} = Chat.post_message(user, "author attached")
 
-      assert_receive {:message_created, broadcast}
+      assert_receive {:messages_created, [broadcast]}
       refute match?(%Ecto.Association.NotLoaded{}, broadcast.author)
       assert broadcast.author.name == "Divij"
+    end
+
+    test "takes any map carrying the author fields, not a User row" do
+      user = user_fixture(name: "Divij")
+      :ok = Chat.subscribe()
+
+      assert {:ok, _message} = Chat.post_message(%{id: user.id, name: user.name}, "a bare map")
+
+      assert_receive {:messages_created, [broadcast]}
+      assert broadcast.author.name == "Divij"
+    end
+
+    test "publishes a list even for a single message" do
+      user = user_fixture()
+      :ok = Chat.subscribe()
+
+      {:ok, message} = Chat.post_message(user, "on its own")
+
+      assert_receive {:messages_created, batch}
+      assert [%{id: id}] = batch
+      assert id == message.id
     end
 
     test "fans out to a second subscribed process" do
@@ -156,7 +177,7 @@ defmodule ChatApp.ChatTest do
           send(test_pid, :subscribed)
 
           receive do
-            {:message_created, message} -> message.body
+            {:messages_created, [message]} -> message.body
           after
             2_000 -> :timed_out
           end
@@ -164,7 +185,7 @@ defmodule ChatApp.ChatTest do
 
       assert_receive :subscribed
 
-      {:ok, _message} = Chat.post_message(user.id, "fan out")
+      {:ok, _message} = Chat.post_message(user, "fan out")
 
       assert Task.await(task) == "fan out"
     end
@@ -173,30 +194,20 @@ defmodule ChatApp.ChatTest do
       user = user_fixture()
       :ok = Chat.subscribe()
 
-      assert {:error, changeset} = Chat.post_message(user.id, "   ")
+      assert {:error, changeset} = Chat.post_message(user, "   ")
       assert "can't be blank" in errors_on(changeset).body
 
-      refute_receive {:message_created, _}, 100
+      refute_receive _, 100
       assert Chat.list_recent_messages() == []
     end
 
     test "does not broadcast when the author does not exist" do
       :ok = Chat.subscribe()
 
-      assert {:error, changeset} = Chat.post_message(-1, "hello")
+      assert {:error, changeset} = Chat.post_message(%{id: -1, name: "ghost"}, "hello")
       assert "does not exist" in errors_on(changeset).user_id
 
-      refute_receive {:message_created, _}, 100
-    end
-  end
-
-  describe "with_author/1" do
-    test "loads the author onto a message" do
-      user = user_fixture(name: "Divij")
-      message = message_fixture(user_id: user.id)
-
-      assert match?(%Ecto.Association.NotLoaded{}, message.author)
-      assert Repository.with_author(message).author.name == "Divij"
+      refute_receive _, 100
     end
   end
 end

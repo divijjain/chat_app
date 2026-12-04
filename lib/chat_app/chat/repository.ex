@@ -36,8 +36,4 @@ defmodule ChatApp.Chat.Repository do
     |> Message.changeset(%{body: body})
     |> Repo.insert()
   end
-
-  @doc "Preloads the author, so subscribers render without a query of their own."
-  @spec with_author(Message.t()) :: Message.t()
-  def with_author(%Message{} = message), do: Repo.preload(message, :author)
 end

@@ -36,7 +36,22 @@ defmodule ChatAppWeb.MultiClientTest do
 
       await_element(view_b, "#messages", "Alice")
       refute has_element?(view_b, "#messages", "(you)")
-      assert has_element?(view_a, "#messages", "(you)")
+      await_element(view_a, "#messages", "(you)")
+    end
+
+    test "a burst from one client arrives at the other in order", %{alice: alice, bob: bob} do
+      {:ok, view_a, _html} = alice |> session_for() |> live(~p"/chat")
+      {:ok, view_b, _html} = bob |> session_for() |> live(~p"/chat")
+
+      for body <- ~w(first second third) do
+        view_a |> form("#message-form", message: %{body: body}) |> render_submit()
+      end
+
+      await_element(view_b, "#messages", "third")
+
+      html = render(view_b)
+      assert :binary.match(html, "first") < :binary.match(html, "second")
+      assert :binary.match(html, "second") < :binary.match(html, "third")
     end
 
     test "both directions work on the same pair of views", %{alice: alice, bob: bob} do

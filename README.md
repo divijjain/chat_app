@@ -85,8 +85,11 @@ lib/chat_app/
   chat.ex                         public API — defdelegate only
   chat/schema/{message,author}.ex Author is a read projection: id + name
   chat/repository.ex              every Repo.* call for Chat
+  chat/cache.ex                   every :ets.* call for Chat — the last 50
   chat/events.ex                  owns the topic string and payload shapes
-  chat/actions/post_message.ex    insert -> preload author -> broadcast
+  chat/fanout.ex                  the one GenServer: batches, owns the ETS table
+  chat/actions/post_message.ex    insert -> attach author -> enqueue
+  chat/actions/list_recent_messages.ex  the cache, falling back to Postgres
 
   presence.ex                     Phoenix.Presence + init/1 + handle_metas/4
   presence/roster.ex              pure: merge(users, online ids) -> entries
@@ -108,8 +111,9 @@ written.
 ### OTP: how chat and presence talk
 
 Supervised: `Telemetry`, `Repo`, `Phoenix.PubSub`, `Presence` (tracker shards),
-`Endpoint` — plus one LiveView process **per connection, not per user**. That
-gap is the whole presence design.
+`Chat.Fanout`, `Endpoint` — plus one LiveView process **per connection, not per
+user**. That gap is the whole presence design. The `Fanout` sits before the
+`Endpoint` on purpose: it warms its cache before the first client can connect.
 
 ```
    Divij, tab 1     Divij, tab 2      Alice, tab 1
@@ -132,7 +136,7 @@ different delivery scope.
 
 | Topic | Published by | Delivery | Subscribed by |
 |---|---|---|---|
-| `chat:lobby` | `Chat.Events` | `broadcast` — cluster-wide | ChatLive |
+| `chat:lobby` | `Chat.Fanout`, via `Chat.Events` | `broadcast` — cluster-wide, batched | ChatLive |
 | `presence:lobby` | the tracker, automatically | cluster-wide | **nobody** |
 | `presence:lobby:clients` | `Presence.handle_metas/4` | `local_broadcast` — node-local | ChatLive + LobbyLive |
 
@@ -146,15 +150,24 @@ locally; cluster-wide would deliver each join once per node.
 **Sending a message:**
 
 ```
-ChatLive --phx-submit--> Chat.post_message(user_id, body)
-                           ├─ Repository.create_message     (Postgres)
-                           ├─ Repository.with_author        (no N+1 on render)
-                           └─ Events.broadcast_message_created
+ChatLive --phx-submit--> Chat.post_message(current_user, body)
+                           ├─ Repository.create_message     (Postgres, 1 query)
+                           ├─ Message.put_author            (in memory, no query)
+                           └─ Fanout.enqueue                (a cast — never blocks)
+                                 │
+                    Chat.Fanout: idle? broadcast now, open a window.
+                    mid-window? buffer, and go out with the next flush.
+                                 │
+                           ├─ Cache.put      (ETS — what mount reads)
+                           └─ Events.broadcast_messages_created
                                  │
               PubSub "chat:lobby" fan-out to every subscribed LiveView
                                  │
-                   handle_info({:message_created, msg}) -> stream_insert(at: -1)
+                handle_info({:messages_created, msgs}) -> stream_insert(at: -1)
 ```
+
+One broadcast per window rather than per message, so the sender pays a single
+`cast` instead of one `send/2` per person in the room.
 
 The sender doesn't insert locally. It broadcasts and receives its own message
 back like everyone else: one rendering path for every client, and a broken
@@ -195,16 +208,18 @@ and nine layers over two tables buys the opposite.
 
 **Actions only where something is coordinated.** One test decides: *does this
 need the result of one call to pick the next, or have a side effect beyond the
-write?* Yes → an action; no → a repository function plus a delegate. Two of the
+write?* Yes → an action; no → a repository function plus a delegate. Three of the
 eight public functions qualify. `find_or_create_user/1` branches on a lookup,
 then on the insert failing the unique index when another connection claimed the
-name first — re-read, don't error. `post_message/2` must preload the author
-before broadcasting, and must broadcast nothing if the insert failed. The rest
-are single queries. `Presence` has no actions at all.
+name first — re-read, don't error. `post_message/2` must attach the author before
+announcing, and must announce nothing if the insert failed.
+`list_recent_messages/1` picks between two stores, reading Postgres only when the
+cache misses. The rest are single queries. `Presence` has no actions at all.
 
 Side effects alone don't earn one: `subscribe/0` and the broadcast itself live
-in `events.ex`, which owns the topic and knows *how* to publish. The action
-decides *when*. An action is a sequencer, not a wrapper per CRUD verb.
+in `events.ex`, which owns the topic and knows *how* to publish; `fanout.ex`
+decides *when* to publish. The action decides neither — it sequences. An action
+is a sequencer, not a wrapper per CRUD verb.
 
 **One repository per context holds every `Repo` call,** so a domain's
 persistence story is readable in one file and queries never leak into LiveViews.
@@ -217,12 +232,31 @@ against the generator's convention, because online/offline is in the
 requirements. A convention deviated from with a stated reason is fine; silently
 is not. (So don't run `mix phx.gen.presence` — conflicting second module.)
 
-**No GenServer, deliberately.** Messages are durable, so Postgres is the source
-of truth and PubSub only has to notify. Liveness is ephemeral and node-local, so
-`Phoenix.Tracker` — a CRDT that monitors the pids it tracks — already handles it,
-cleanup on a dead tab included. A `RoomServer` would add a single point of
-failure and serialise every message through one mailbox while buying nothing.
-One *would* be right for rate limiting or typing indicators with a TTL.
+**One GenServer, and it is not the room.** Messages are durable, so Postgres is
+the source of truth; liveness is ephemeral and node-local, so `Phoenix.Tracker` —
+a CRDT that monitors the pids it tracks — already handles it, cleanup on a dead
+tab included. Neither needs a process, and a `RoomServer` *holding* the room
+would be wrong at any scale.
+
+`Chat.Fanout` exists for the one thing neither covers: fan-out cost.
+`Phoenix.PubSub.broadcast/3` dispatches in the **calling** process, so
+broadcasting from the sender's own LiveView costs one `send/2` per subscriber,
+performed serially inside whichever client pressed Enter — and every subscriber
+one render-and-diff per message, which is quadratic in the number of people
+present. The `Fanout` batches: the first message after an idle window goes out at
+once, and arrivals during the cooldown that follows go out together when it
+closes. A quiet room pays no added latency; a busy one pays at most one window,
+and the broadcast rate becomes a function of the window instead of the message
+rate. It also owns a 50-message ETS cache, so `mount` renders the backlog without
+a query — which protects the write path as much as the read one, since reads and
+writes share one pool and a connect storm is what starves inserts.
+
+It is one process, and that has a measured ceiling: batching cuts the cost of a
+delivery from ~1.2µs to ~0.32µs, so one `Fanout` clears ~3M deliveries/s — at 10k
+subscribers, ~300 msg/s. Past that the answer is to shard the topic, not to widen
+the window, since the window does not change how many bytes get copied. The full
+argument, the numbers and the single point of failure it is are in
+[`PRINCIPLES.md` §5 — when a GenServer is the right answer](PRINCIPLES.md#when-a-genserver-is-the-right-answer).
 
 **Invariants sit where they can be enforced.** Case-insensitive identity is a
 unique index on `lower(name)`, not an application check that races. The message

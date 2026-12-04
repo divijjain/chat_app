@@ -58,7 +58,7 @@ schemas directly. All access goes through the context module.
 | Context | Owns | Storage |
 |---|---|---|
 | `ChatApp.Accounts` | who exists | Postgres |
-| `ChatApp.Chat` | what was said | Postgres + PubSub |
+| `ChatApp.Chat` | what was said | Postgres + PubSub + ETS (derived) |
 | `ChatApp.Presence` | who is here right now | `Phoenix.Tracker` CRDT — no DB |
 
 ### rules
@@ -86,8 +86,11 @@ lib/chat_app/
   chat/
     schema/message.ex
     repository.ex
+    cache.ex                   # all :ets.* calls — the last N messages
     events.ex                  # owns the PubSub topic + payload shapes
-    actions/post_message.ex    # insert -> preload -> broadcast
+    fanout.ex                  # the one GenServer: batches, owns the ETS table
+    actions/post_message.ex    # insert -> attach author -> enqueue
+    actions/list_recent_messages.ex  # cache, falling back to Postgres
 
   presence.ex                  # use Phoenix.Presence, init/1, handle_metas/4
   presence/roster.ex           # pure merge — no DB, no schema aliases
@@ -169,7 +172,9 @@ effects live in `actions/*.ex`. Pure logic lives in its own module.
 ```
 public API  ->  chat.ex                   defdelegate only, no logic
 repo layer  ->  chat/repository.ex        all Repo.* calls, query composition
+cache layer ->  chat/cache.ex             all :ets.* calls, query-free
 events      ->  chat/events.ex            topic names + payload shapes + subscribe
+process     ->  chat/fanout.ex            timers, serialisation, ETS ownership
 action layer -> chat/actions/*.ex         coordination, side effects, multi-step
 pure logic  ->  presence/roster.ex        no DB, no side effects
 schemas     ->  chat/schema/*.ex          Ecto schemas and changesets
@@ -177,8 +182,10 @@ schemas     ->  chat/schema/*.ex          Ecto schemas and changesets
 
 ### rules
 - `chat.ex` and `accounts.ex` contain only `defdelegate`. No `import`, no logic.
-- `repository.ex` is the only file that calls `Repo.*` directly.
-- Action modules call `Repository.*` and `Events.*` — never `Repo.*`.
+- `repository.ex` is the only file that calls `Repo.*` directly, and `cache.ex`
+  the only one that calls `:ets.*`.
+- Action modules call `Repository.*`, `Cache.*`, `Events.*` and the context's
+  process — never `Repo.*` or `:ets.*`.
 - Action modules are private to their context — never called from outside it.
 - Pure modules have no DB and no side-effect dependencies.
 - **Write an action only when there is coordination.** The test is unchanged:
@@ -211,6 +218,33 @@ defdelegate subscribe(), to: Events
 
 No LiveView ever writes `"chat:lobby"`. Changing the topic or the payload is a
 one-file change, and the set of events a context emits is readable in one screen.
+
+### a context may also own a process and a non-Postgres store
+
+Two more kinds of module exist in `Chat`. Both generalise rules already here.
+
+```
+process     ->  chat/fanout.ex    the context's one GenServer: timers,
+                                  serialisation, ETS ownership
+cache layer ->  chat/cache.ex     all :ets.* calls, query-free
+```
+
+- **One module per store, not one module per database.** `repository.ex` is the
+  only file that calls `Repo.*`; `cache.ex` is the only file that calls `:ets.*`.
+  The rule was never about Postgres. It was about a store having one owner.
+- **A process module holds callbacks, not logic.** Everything a `Fanout` callback
+  *does* is a call into `Events`, `Cache` or `Repository`. Domain logic inside a
+  GenServer callback is in the wrong file.
+- **The cache module is not a process.** `Cache.recent/0` runs in the caller — a
+  LiveView's own `mount`. A module read from ten thousand processes must not also
+  be the one writer.
+- **Only the process writes the cache.** `Cache.put/2` is public because its one
+  caller lives in another module; the constraint is stated in the `@moduledoc`.
+- **A missing table is a legal answer, not an error.** `Cache.recent/0` returns
+  `:miss` for cold, disabled, and owner-is-dead alike, because the caller's
+  response to all three is the same: read Postgres.
+- Actions may call the context's process (`Fanout.enqueue/1`) exactly as they call
+  `Events`. It is a side effect, which is what actions are for.
 
 ### good — public API is a pure index
 ```elixir
@@ -476,12 +510,230 @@ Four details that matter, the first two learned the hard way:
 
 ### when a GenServer is the right answer
 Not for chat state. Messages are durable (Postgres is the source of truth) and
-liveness is ephemeral (the tracker is). A `RoomServer` would add a single point of
-failure and serialise every message through one mailbox for no gain.
+liveness is ephemeral (the tracker is). A `RoomServer` that *held* the room — its
+messages as process state, or every client having to `call` it to read them —
+would be the wrong shape at any scale.
 
 A GenServer earns its place when state is **ephemeral, mutable, and needs a timer
 or a serialisation point**: per-user rate limiting, typing indicators with a TTL,
 an in-memory cache of the last N messages for a hot room.
+
+`Chat.Fanout` is that last case plus one more — it is the room's **serialisation
+point for fan-out** — and it is deliberately not a room:
+
+- **It holds no durable state.** Postgres does. Its ETS table is derived, and
+  re-warmed from `Repository.list_recent_messages/1` on every start.
+- **Nothing reads through it.** `mount` reads the ETS table from its own process,
+  so ten thousand connects do not queue behind one mailbox. There is no
+  `GenServer.call` anywhere on the read path.
+- **It never touches the database on the hot path.** Its only `Repo` call is the
+  one-off warm in `handle_continue/2`.
+
+### on the single point of failure
+An earlier version of this section rejected a room process because it would "add a
+single point of failure and serialise every message through one mailbox for no
+gain". The exposure is real and worth stating plainly: if the `Fanout` dies
+mid-window, up to one window of messages are committed to Postgres but never
+broadcast, and every connected client misses them at once.
+
+Three things bound it:
+
+1. **Nothing is lost.** The rows are in Postgres before the `Fanout` sees them.
+   What a crash loses is *notification*, not data.
+2. **Trappable exits drain.** It traps exits and flushes its buffer in
+   `terminate/2`, so shutdowns, deploys and a raising callback all flush first.
+   On start it re-broadcasts the last second of messages, which covers an
+   untrappable kill. `stream_insert` is keyed by DOM id, so re-delivery is free.
+3. **Reconnecting reconciles.** A client whose socket drops re-mounts and re-reads
+   the window from the cache.
+
+And "for no gain" was the part that was wrong. `Phoenix.PubSub.broadcast/3`
+dispatches in the **calling** process, so broadcasting from the sender's own
+LiveView costs one `send/2` per subscriber per message, performed serially inside
+whichever client pressed Enter. At 10k clients and 1000 msg/s that is 10M sends
+and 10M render-and-diff cycles per second, degrading everyone — a certainty, not a
+risk. The `Fanout` turns one dispatch per message into one per window.
+
+Be precise about the trade, though, because it is not free. Those 10M sends were
+spread across a thousand sender processes and could use every core; the `Fanout`'s
+are in one. It wins on the two things that matter — the per-delivery cost falls
+~4× (measured below) and the receiver-side overhead is amortised across a batch —
+and it loses parallelism on the dispatch loop itself. That is a good trade at this
+scale and a bad one eventually, which is why the ceiling below is a number.
+
+It also *improves* ordering. Two senders broadcasting from their own processes
+race, so two subscribers can disagree about which message came first. One process
+emitting an ordered sequence of batches gives every subscriber identical order.
+
+### what batching changes, and what it does not
+
+It does not make the fan narrower. Every flush still reaches every subscriber.
+What collapses is **how many times the fan opens** — the window caps that at
+`1000 / window_ms` per second however much was said:
+
+| per second, 10k subscribers at 1000 msg/s | before | after |
+|---|---|---|
+| dispatch loops | 1000 | ~6.7 |
+| `send/2` calls | 10M | ~67k |
+| render-diff-encode cycles | 10M | ~67k |
+| **message-deliveries** | **10M** | **10M** |
+| **CPU per delivery, measured** | **~1.2µs** | **~0.32µs** |
+
+The send *count* falls 150×; the *work* falls about 4×. Those are two different
+numbers and only the second is a saving — a batched `send/2` still copies every
+message to every receiver's heap, so the fourth row cannot move.
+
+Measured on one node at 2000 subscribers, by
+`test/chat_app/chat/load_test.exs`: 1.15µs per delivery at a batch of one against
+0.32µs at a batch of 150, a 3.6× gain. Against subscribers that drain without
+doing any work the floor is 0.16µs, and the curve is flat after a batch of about
+fifty — but subscribers that actually render compete for the same schedulers, so
+0.32µs is the number to plan with and 0.16µs is the best case.
+
+The row that pays is the third. A LiveView render, diff and socket encode is tens
+of microseconds, and batching means each client runs **one** `handle_info`
+producing one diff that happens to carry a hundred new list items, rather than a
+hundred diffs carrying one each — the payload is much the same, the per-cycle
+overhead is paid once.
+
+### the ceiling of one process
+At ~0.32µs per delivery one `Fanout` clears about **3M deliveries per second** —
+at 10k subscribers, **~300 msg/s**. That is the whole budget of this design, and
+it is worth knowing rather than discovering. For scale, 300 msg/s in a 10k room is
+a message from every person present every thirty seconds.
+
+Two consequences. **Widening the window buys nothing** once the per-delivery cost
+is at its floor: doubling it halves the flushes and doubles each batch, for the
+same total copying. Only more processes help. And **the trigger for sharding is a
+rate, not a hunch** — past that rate the buffer outgrows the window,
+`message_queue_len` climbs and latency drifts past one window, which is what the
+load test's queue-depth measurement is there to catch.
+
+The fix is to shard the topic: subscribers pick a shard by
+`:erlang.phash2(self(), k)` and K broadcasts go out in parallel, which only
+`Events` needs to know about. Batching is what makes it safe, since the batch is
+the unit of ordering — and the await on the parallel broadcast is load-bearing,
+because it makes flush N finish before flush N+1 starts, so every shard sees
+batches in the same order. Fire-and-forget instead and two flushes race to one
+shard, which loses the linearizability batching just bought.
+
+Expect about **4×, not K×**. Measured at 8000 subscribers on 8 schedulers: 4.5M
+deliveries/s on one topic, 17M at four shards, ~18M at eight, and no further gain
+past that. The fan-out is **memory-bandwidth-bound, not CPU-bound** — it is
+copying bytes between heaps, and the cores share one memory controller. So
+`k = System.schedulers_online()` is the right K, and more is noise.
+
+That sublinearity is the useful part, because it says which lever to pull next.
+Sharding parallelises the copying; it does not reduce it. The things that reduce
+it attack bytes directly, have no ceiling, and compose with sharding: do not
+deliver to clients whose tab is hidden (they pay full fan-out cost today for
+nothing), and send ids rather than structs so each reader copies out of ETS in
+its own process. Reach for those second, and for a second node or a rate limit
+after that.
+
+Note also what the one process *buys back* on the way out. Before batching the
+dispatch loops ran in a thousand client processes and could use every core, so
+raw dispatch has the higher ceiling on that step alone; the `Fanout` wins because
+the receiver-side render-diff-encode is the dominant cost and batching amortises
+it, and because no client's Enter key blocks on 10k sends any more.
+
+### accepting and broadcasting in the same mailbox
+The obvious objection is that one process both accepts messages and broadcasts to
+every client, so while it is copying a batch to 10k subscribers it reads no mail.
+That is true and it costs nothing, because the two halves are nowhere near the
+same price: accepting is a prepend onto a list, a microsecond or two, while a
+flush is tens to hundreds of milliseconds. The mailbox absorbs everything that
+arrives during a flush for free, and `handle_cast` clears the backlog in
+microseconds once the flush returns.
+
+Measured, 2000 subscribers against a 150ms window:
+
+| rate | p50 | p99 | max | drift across the run |
+|---|---|---|---|---|
+| 100 msg/s | 76ms | 149ms | 151ms | none |
+| 500 msg/s | 77ms | 149ms | 151ms | none |
+| 1500 msg/s | 77ms | 149ms | 151ms | none |
+| 3000 msg/s | 134ms | 330ms | 348ms | 100ms → 236ms |
+
+Up to the ceiling the window holds **exactly** — 151ms worst case against a 150ms
+budget, at fifteen times the rate the first row carries. The last row is past it:
+latency more than doubles over a two-second run and keeps climbing. Note the
+predicted ceiling was 3M deliveries/s ÷ 2000 subscribers ≈ 1500 msg/s, and 1500
+is the last rate that holds. The model and the measurement agree.
+
+So splitting ingress from egress would buy nothing: it moves the same copying
+into another process while adding a hop. What helps is K broadcasters working in
+*parallel*, which is the sharding above — and that is a different change from
+merely separating the two roles.
+
+The one thing to know about overload is how it fails. `GenServer.cast` cannot
+refuse, so past the ceiling there is no backpressure: the buffer and mailbox grow
+and latency climbs until memory does. It degrades by growing, not by shedding,
+which is why `flush.duration` is on the dashboard — a flush approaching
+`window_ms` is the signal, and it arrives well before anything breaks.
+
+### backpressure: shed, do not block
+`enqueue/1` is a `cast` and must stay one. The tempting fix is a `call`, and it is
+wrong on four counts: the row is already committed and the user already told
+"sent", so blocking cannot un-accept it; it serialises every sender through one
+mailbox, the thing this design exists to avoid; a blocked sender stops servicing
+its own WebSocket, so the UI freezes rather than merely lagging; and the default
+timeout then crashes senders into the reconnect-and-re-mount spiral that the read
+cache was built to prevent.
+
+So the only honest place to refuse is **admission** — a per-user rate limit before
+the insert, where the producer can actually be told no. Everything after the
+insert can only choose between growing and shedding, and for chat it should shed:
+the stream limit is 200 and the cache keeps 50, so a batch larger than the stream
+limit is already waste on the receiver and unreadable by a human. Dropping the
+*oldest* undelivered messages discards exactly what `merge/2`'s `take/2` would
+have discarded anyway, which makes a bounded buffer a no-op below its threshold
+rather than a loss.
+
+### the slow consumer
+The hazard that is easy to miss is not this process but a subscriber that does not
+read. `send/2` cannot refuse, and nothing tells the broadcaster. Measured, one
+stuck subscriber among 500: its mailbox and heap grow perfectly linearly, ~20 KiB
+per batch, with no feedback beyond a mild reduction penalty on the sender. At one
+flush per window that is ~134 KiB/s per stuck client, so a tab suspended for ten
+minutes holds ~80 MB — a likelier way to exhaust memory than saturating the
+`Fanout`, because a backgrounded tab is ordinary.
+
+The fix is a dispatcher that skips anyone already behind, and it is sound **only
+because the cache exists**: a skipped client is not losing data, it is reading the
+window on its next render. That is the load-bearing link between the two halves of
+this change — the ETS window built for the mount storm is also what makes load
+shedding a policy rather than a bug. Better still, have hidden tabs unsubscribe,
+which removes the cost at its source instead of paying `Process.info/2` per
+delivery on the hot path.
+
+If the copying itself ever becomes the wall, the lever is the payload's **shape,
+not its size**. A binary over 64 bytes is refcounted and off-heap, so sending it
+to N processes copies a pointer; every other term is copied per recipient.
+Measured at 8000 subscribers with a batch of 150: 275ms as structs, **8ms as one
+pre-encoded binary** — 32× — while sending *only the 150 ids* took 12ms, slower
+than the 20KB binary it replaced. Smaller terms do not help; unshared ones hurt.
+
+`Phoenix.Channel` already exploits this. Any broadcast a channel does not
+`intercept` is encoded once and the flattened binary handed to every subscriber's
+transport (`Phoenix.Channel.Server.send/4`). LiveView cannot: each socket's diff
+depends on its own state, so there is no shared payload — `push_event` included.
+Reaching for that 32× therefore means rendering the message list client-side,
+which splits the markup between HEEx and JS, moves stream limiting into a hook,
+and trades HEEx's escaping for an `innerHTML` XSS surface. A large win behind a
+real cost, and strictly after sharding.
+
+Measured on one node, posting 300 messages in a tight loop: **3 broadcasts**,
+largest batch 291, `message_queue_len` 0 throughout. A single message into a
+quiet room arrived as a batch of one in 2–3ms, against a 150ms window — which is
+the leading edge doing its job.
+
+### the timer is not a poll
+The "never `Process.send_after` a refresh loop" rule above stands unchanged. A
+refresh loop asks "has anything changed?" on a schedule, and is wrong because
+PubSub already knows the answer. The `Fanout`'s timer is armed *by* an arrival and
+fires once, to close a window an arrival opened. It never fires on an idle room,
+and it never asks the database anything.
 
 ---
 
@@ -583,6 +835,56 @@ create index(:messages, [:user_id])
 create index(:messages, [:inserted_at, :id])   # compound — the recent query
 create unique_index(:users, ["lower(name)"], name: :users_lower_name_index)
 ```
+
+### the write path is not the bottleneck, and must not be batched
+Measured against a real database with `synchronous_commit = on`, so every number
+below is a committed transaction, not a sandboxed one:
+
+| writers | inserts/s | p50 | p99 |
+|---|---|---|---|
+| 1 | 5,473 | 0.14ms | 1.3ms |
+| 10 (= `pool_size`) | 17,794–21,666 | 0.23ms | 0.75ms |
+| 50 | 26,387 | 1.7ms | 4.64ms |
+
+One connection carries 5,473 inserts/s, so 1000 msg/s is about 6% of the pool.
+`Repo.insert_all` would reach 160,000/s at a batch of 150 — and we still do not
+want it. Batching the *write* would break the invariant the shed policy in §5
+rests on: the row is committed before the `Fanout` ever sees it, so a crash loses
+notifications and never data. Batch the writes and a crash loses messages a user
+was already told were sent. It also inverts the error path, surfacing constraint
+failures a window after the post rather than at it. Batch the broadcast, never
+the insert.
+
+### reads starve writes, and that is what the cache is really protecting
+The pool is shared, so the danger is not insert cost but contention. Five steady
+writers against a rising number of concurrent readers issuing the two queries a
+mount still makes:
+
+| concurrent readers | writes/s | p50 | p99 | errors |
+|---|---|---|---|---|
+| 0 | 17,794 | 0.23ms | 0.75ms | 0 |
+| 10 | 11,113 | 0.38ms | 1.24ms | 0 |
+| 50 | 3,197 | 1.53ms | 2.91ms | 0 |
+| 200 | 907 | 5.44ms | 7.61ms | 0 |
+
+A twentyfold collapse, and note it degrades by *queuing* rather than failing —
+zero write errors throughout. But at 200 readers the write path delivers 907/s,
+which no longer covers 1000 msg/s: the whole margin is eaten by read contention,
+not by Postgres.
+
+So the ETS window is not only a latency fix. By removing two of the four queries
+a mount used to make, it halves the read pressure that starves writes — the
+mount storm and the write ceiling are the same problem. The next moves are the
+two surviving queries (`get_user` and `list_users`, both cacheable), and separate
+pools for reads and writes if writes must never queue behind a connect storm. A
+bigger `pool_size` is not the answer on its own; throughput already plateaus
+above ~25 writers, and Postgres has its own `max_connections` to spend.
+
+One ordering caveat while this is single-node: `timestamps/1` sets `inserted_at`
+in the *caller's* process, so message order follows the application clock rather
+than commit order. One VM means one clock and it is fine. Several nodes means
+clock skew can reorder messages, and the fix then is a database-side sequence or
+`now()`, not a sort.
 
 ---
 
@@ -706,7 +1008,8 @@ for control flow.
 | per-connection state | the LiveView process (already one per client) |
 | fan-out to many processes | `Phoenix.PubSub` |
 | who is connected | `Phoenix.Presence` / `Phoenix.Tracker` |
-| ephemeral mutable state with a timer | `GenServer` — not needed in this app |
+| ephemeral mutable state with a timer | `GenServer` — `Chat.Fanout`, and only it |
+| a derived read cache many processes read | ETS owned by that `GenServer` |
 | one-off async work | `Task` under a `Task.Supervisor` |
 
 ### naming

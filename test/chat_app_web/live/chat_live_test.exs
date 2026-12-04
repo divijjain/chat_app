@@ -7,6 +7,7 @@ defmodule ChatAppWeb.ChatLiveTest do
   import Phoenix.LiveViewTest
 
   alias ChatApp.Chat
+  alias ChatApp.Chat.Cache
 
   setup do
     {:ok, user: user_fixture(name: "alice")}
@@ -73,7 +74,7 @@ defmodule ChatAppWeb.ChatLiveTest do
 
       view |> form("#message-form", message: %{body: "hello room"}) |> render_submit()
 
-      assert has_element?(view, "#messages", "hello room")
+      await_element(view, "#messages", "hello room")
     end
 
     test "clears the composer afterwards", %{conn: conn, user: user} do
@@ -130,7 +131,7 @@ defmodule ChatAppWeb.ChatLiveTest do
       {:ok, view, _html} = conn |> join_as(user) |> live(~p"/chat")
       other = user_fixture(name: "bob")
 
-      {:ok, _message} = Chat.post_message(other.id, "hello from bob")
+      {:ok, _message} = Chat.post_message(other, "hello from bob")
 
       assert_push_event(view, "scroll-to-latest", %{own: false})
     end
@@ -170,6 +171,40 @@ defmodule ChatAppWeb.ChatLiveTest do
       close_tab(tab)
 
       await_element(view, "#chat-roster-#{other.id} [aria-label='offline']")
+    end
+  end
+
+  describe "the message cache" do
+    setup do
+      table = :"chat_live_cache_#{System.unique_integer([:positive])}"
+      previous = Application.get_env(:chat_app, Cache)
+      Application.put_env(:chat_app, Cache, table: table, enabled: true)
+      on_exit(fn -> Application.put_env(:chat_app, Cache, previous) end)
+
+      {:ok, table: table}
+    end
+
+    test "mount renders the cached window instead of querying", %{
+      conn: conn,
+      user: user,
+      table: table
+    } do
+      persisted = rendered_message_fixture(user, body: "in the database")
+      Cache.new(table)
+      Cache.put([%{persisted | body: "only in the cache"}], table)
+
+      {:ok, view, _html} = conn |> join_as(user) |> live(~p"/chat")
+
+      assert has_element?(view, "#messages", "only in the cache")
+      refute has_element?(view, "#messages", "in the database")
+    end
+
+    test "mount falls back to Postgres when the cache is cold", %{conn: conn, user: user} do
+      rendered_message_fixture(user, body: "straight from the database")
+
+      {:ok, view, _html} = conn |> join_as(user) |> live(~p"/chat")
+
+      assert has_element?(view, "#messages", "straight from the database")
     end
   end
 end

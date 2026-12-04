@@ -13,6 +13,16 @@ config :chat_app, ChatApp.Repo,
   pool: Ecto.Adapters.SQL.Sandbox,
   pool_size: System.schedulers_online() * 2
 
+# No cooldown, so every message is a leading edge and goes out on its own. The
+# batching itself is covered by `ChatApp.Chat.FanoutTest`, which starts its own
+# instances with an explicit window.
+config :chat_app, ChatApp.Chat.Fanout, window_ms: 0
+
+# The supervised Fanout runs outside every test's Sandbox ownership, so warming
+# from Postgres there would raise. Off also means one global ETS table cannot
+# leak messages between async tests: reads go to Postgres, as they did before.
+config :chat_app, ChatApp.Chat.Cache, enabled: false
+
 # We don't run a server during test. If one is required,
 # you can enable the server option below.
 config :chat_app, ChatAppWeb.Endpoint,

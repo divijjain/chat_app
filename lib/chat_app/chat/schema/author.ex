@@ -13,4 +13,8 @@ defmodule ChatApp.Chat.Schema.Author do
   end
 
   @type t :: %__MODULE__{id: pos_integer() | nil, name: String.t()}
+
+  @doc "Builds an author in memory from anything carrying the two fields."
+  @spec new(%{id: pos_integer(), name: String.t()}) :: t()
+  def new(%{id: id, name: name}), do: %__MODULE__{id: id, name: name}
 end
